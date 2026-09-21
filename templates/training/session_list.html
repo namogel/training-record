@@ -1,0 +1,429 @@
+{% extends "base.html" %}
+{% load static training_extras %}
+
+{% block title %}Journal d'entraînement{% endblock %}
+
+{% block content %}
+<main>
+  <section class="filters">
+    <form id="filter-form"
+          hx-get="{% url 'training:session_list' %}"
+          hx-target="#results"
+          hx-push-url="true"
+          hx-trigger="change"
+          hx-indicator="#results">
+
+      <input type="hidden" name="bbox" id="bbox" value="{{ request.GET.bbox }}">
+      <input type="hidden" name="month" id="month" value="{{ request.GET.month }}">
+      <input type="hidden" name="week" id="week" value="{{ request.GET.week }}">
+      <input type="hidden" name="order" id="order" value="{{ request.GET.order }}">
+
+      <div class="filter-body">
+      <div class="cal-col">
+        <div class="field">
+          <span class="label">Année</span>
+          {{ filter.form.year }}
+        </div>
+        <div class="calendar" id="calendar" aria-label="Calendrier des séances"></div>
+        <div class="cal-selection">
+          <span id="cal-label"></span>
+          <button type="button" id="cal-clear" hidden>Toute l'année</button>
+        </div>
+      </div>
+
+      <div class="summary-col">
+        <span class="label">Bilan</span>
+        <div class="sport-summary" id="summary">
+          {% include "training/_summary.html" %}
+        </div>
+
+      <div class="slider-row">
+        <div class="field">
+          <span class="label">Durée <output class="out">indifférent</output></span>
+          <div class="dual" data-unit="min" data-format="duration">
+            <input type="range" name="duration_min" min="0" max="{{ bounds.duration }}" step="5"
+                   value="{{ request.GET.duration_min|default:'0' }}">
+            <input type="range" name="duration_max" min="0" max="{{ bounds.duration }}" step="5"
+                   value="{{ request.GET.duration_max|default:bounds.duration }}">
+          </div>
+        </div>
+        <div class="field">
+          <span class="label">Distance <output class="out">indifférent</output></span>
+          <div class="dual" data-unit="km">
+            <input type="range" name="distance_min" min="0" max="{{ bounds.distance }}" step="1"
+                   value="{{ request.GET.distance_min|default:'0' }}">
+            <input type="range" name="distance_max" min="0" max="{{ bounds.distance }}" step="1"
+                   value="{{ request.GET.distance_max|default:bounds.distance }}">
+          </div>
+        </div>
+        <div class="field">
+          <span class="label">Dénivelé D+ <output class="out">indifférent</output></span>
+          <div class="dual" data-unit="m">
+            <input type="range" name="ascent_min" min="0" max="{{ bounds.ascent }}" step="25"
+                   value="{{ request.GET.ascent_min|default:'0' }}">
+            <input type="range" name="ascent_max" min="0" max="{{ bounds.ascent }}" step="25"
+                   value="{{ request.GET.ascent_max|default:bounds.ascent }}">
+          </div>
+        </div>
+      </div>
+
+      <div class="filter-actions">
+        <a href="{% url 'training:session_list' %}">Réinitialiser les filtres</a>
+        <button type="button" data-reset-map>Recentrer la carte</button>
+        <span class="map-hint">
+          Déplacez ou zoomez la carte pour filtrer par lieu. Cliquez sur un point
+          pour atteindre les séances correspondantes dans la liste.
+        </span>
+      </div>
+      </div>
+      </div>
+    </form>
+  </section>
+
+  <div class="layout">
+    <div class="panel" id="results">
+      {% include "training/_results.html" %}
+    </div>
+    <div id="map"></div>
+  </div>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const form = document.getElementById('filter-form');
+  const bboxInput = document.getElementById('bbox');
+
+  /* ---------- dual range sliders ---------- */
+  function formatValue(v, unit, mode) {
+    if (mode === 'duration') {
+      const h = Math.floor(v / 60), m = v % 60;
+      return h ? `${h}h${String(m).padStart(2, '0')}` : `${m} min`;
+    }
+    return `${v} ${unit}`;
+  }
+
+  document.querySelectorAll('.dual').forEach(function (dual) {
+    const [lo, hi] = dual.querySelectorAll('input[type=range]');
+    const out = dual.parentElement.querySelector('.out');
+    const unit = dual.dataset.unit;
+    const mode = dual.dataset.format;
+    const max = Number(lo.max);
+
+    function paint() {
+      // Keep the handles from crossing over each other.
+      if (Number(lo.value) > Number(hi.value)) {
+        if (document.activeElement === lo) lo.value = hi.value;
+        else hi.value = lo.value;
+      }
+      const a = Number(lo.value), b = Number(hi.value);
+      out.textContent =
+        a === 0 && b === max
+          ? 'indifférent'
+          : `${formatValue(a, unit, mode)} – ${formatValue(b, unit, mode)}`;
+      dual.style.setProperty('--from', (a / max) * 100 + '%');
+      dual.style.setProperty('--to', (b / max) * 100 + '%');
+    }
+
+    lo.addEventListener('input', paint);
+    hi.addEventListener('input', paint);
+    paint();
+  });
+
+  /* ---------- calendar ---------- */
+  const MONTHS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet',
+                  'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+  const WEEKDAYS = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
+  const MAX_DOTS = 3;
+  const cal = document.getElementById('calendar');
+  const monthInput = document.getElementById('month');
+  const weekInput = document.getElementById('week');
+  const calLabel = document.getElementById('cal-label');
+  const calClear = document.getElementById('cal-clear');
+  let calYear = null;
+
+  const pad = (n) => String(n).padStart(2, '0');
+  // Local getters on purpose: toISOString() converts to UTC and can shift the day.
+  const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const mondayOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getDay() + 6) % 7);
+
+  function node(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function calendarData() {
+    const el = document.getElementById('calendar-data');
+    return el ? JSON.parse(el.textContent) : null;
+  }
+
+  function buildCalendar(data) {
+    cal.replaceChildren();
+    const head = node('div', 'cal-weekdays');
+    WEEKDAYS.forEach((w) => head.append(node('span', '', w)));
+    cal.append(head);
+
+    // The current year stops at this month; there is nothing to show after today.
+    const lastMonth = data.year === Number(data.today.slice(0, 4))
+      ? Number(data.today.slice(5, 7)) - 1 : 11;
+
+    // Each week is one row, filed under the month its Monday falls in; days
+    // belonging to the neighbouring month stay in the row but are greyed out.
+    // The week holding 1 January goes under January even if it starts in December.
+    let block = null;
+    let blockMonth = -1;
+    for (let monday = mondayOf(new Date(data.year, 0, 1)); ;
+         monday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 7)) {
+      const m = monday.getFullYear() < data.year ? 0
+        : monday.getFullYear() > data.year ? 12 : monday.getMonth();
+      if (m > lastMonth) break;
+
+      if (m !== blockMonth) {
+        blockMonth = m;
+        block = node('div', 'cal-month');
+        block.dataset.month = `${data.year}-${pad(m + 1)}`;
+        const name = node('button', 'cal-month-name', MONTHS[m]);
+        name.type = 'button';
+        name.title = `Filtrer sur ${MONTHS[m].toLowerCase()} ${data.year}`;
+        block.append(name);
+        cal.append(block);
+      }
+
+      const row = node('div', 'cal-week');
+      row.dataset.week = isoDay(monday);
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      row.title = `Semaine du ${monday.toLocaleDateString('fr-FR')}`;
+      for (let i = 0; i < 7; i++) {
+        const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+        const iso = isoDay(date);
+        const cell = node('span', 'cal-day');
+        cell.dataset.date = iso;
+        cell.append(node('span', 'cal-num', date.getDate()));
+        if (date.getFullYear() !== data.year || date.getMonth() !== m) cell.classList.add('cal-out');
+        const sessions = data.days[iso] || [];
+        if (sessions.length) {
+          cell.classList.add('has');
+          const dots = node('span', 'cal-dots');
+          for (let s = 0; s < Math.min(sessions.length, MAX_DOTS); s++) dots.append(node('i'));
+          cell.append(dots);
+          cell.title = `${sessions.length} séance${sessions.length > 1 ? 's' : ''} : ${sessions.join(', ')}`;
+        }
+        if (iso === data.today) cell.classList.add('today');
+        row.append(cell);
+      }
+      block.append(row);
+    }
+    paintSelection();
+  }
+
+  function paintSelection() {
+    cal.querySelectorAll('.selected, .in-month').forEach((n) => n.classList.remove('selected', 'in-month'));
+    let text = `Toute l'année ${calYear ?? ''}`;
+    if (monthInput.value) {
+      cal.querySelector(`.cal-month[data-month="${monthInput.value}"]`)?.classList.add('selected');
+      // Day by day: a month's first days can sit in the previous month's block.
+      cal.querySelectorAll(`.cal-day[data-date^="${monthInput.value}-"]`)
+        .forEach((n) => n.classList.add('in-month'));
+      const [y, m] = monthInput.value.split('-').map(Number);
+      text = `${MONTHS[m - 1]} ${y}`;
+    } else if (weekInput.value) {
+      cal.querySelectorAll(`.cal-week[data-week="${weekInput.value}"]`)
+        .forEach((n) => n.classList.add('selected'));
+      const [y, m, d] = weekInput.value.split('-').map(Number);
+      text = `Semaine du ${new Date(y, m - 1, d).toLocaleDateString('fr-FR')}`;
+    }
+    calLabel.textContent = text;
+    calClear.hidden = !(monthInput.value || weekInput.value);
+  }
+
+  function scrollCalendarToDefault() {
+    const target = cal.querySelector('.cal-week.selected, .cal-month.selected');
+    if (target) {
+      const delta = target.getBoundingClientRect().top - cal.getBoundingClientRect().top;
+      cal.scrollTop += delta - cal.clientHeight / 3;
+    } else {
+      cal.scrollTop = cal.scrollHeight; // latest month at the bottom
+    }
+  }
+
+  function renderCalendar() {
+    const data = calendarData();
+    if (!data) return;
+    const sameYear = data.year === calYear;
+    const scroll = cal.scrollTop;
+    calYear = data.year;
+    buildCalendar(data);
+    if (sameYear) cal.scrollTop = scroll;
+    else scrollCalendarToDefault();
+  }
+
+  function selectPeriod(input, value) {
+    const other = input === monthInput ? weekInput : monthInput;
+    input.value = input.value === value ? '' : value;  // second click clears
+    other.value = '';
+    paintSelection();
+    htmx.trigger(form, 'change');
+  }
+
+  cal.addEventListener('click', function (e) {
+    const name = e.target.closest('.cal-month-name');
+    if (name) return selectPeriod(monthInput, name.parentElement.dataset.month);
+    const week = e.target.closest('.cal-week');
+    if (week) selectPeriod(weekInput, week.dataset.week);
+  });
+  cal.addEventListener('keydown', function (e) {
+    const week = e.target.closest('.cal-week');
+    if (week && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      selectPeriod(weekInput, week.dataset.week);
+    }
+  });
+  calClear.addEventListener('click', function () {
+    monthInput.value = weekInput.value = '';
+    paintSelection();
+    htmx.trigger(form, 'change');
+  });
+  // Runs before htmx serialises the form: a month or week from another year
+  // would otherwise combine with the new year and match nothing.
+  document.getElementById('id_year').addEventListener('change', function () {
+    monthInput.value = weekInput.value = '';
+  });
+
+  renderCalendar();
+
+  /* ---------- map ---------- */
+  const map = L.map('map', { scrollWheelZoom: true }).setView([46.6, 2.5], 5);
+
+  // Not tile.openstreetmap.org: it answers blocked clients with a valid 200 PNG
+  // reading "access blocked", so Leaflet never fires tileerror and an automatic
+  // fallback cannot detect it. These are keyless providers; the layer switcher
+  // in the map corner lets you move on if one starts refusing traffic.
+  const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+  const basemaps = {
+    'Clair': L.tileLayer(esri + 'Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+      { attribution: 'Fonds de carte &copy; Esri', maxZoom: 16 }),
+    'Routes': L.tileLayer(esri + 'World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      { attribution: 'Fonds de carte &copy; Esri', maxZoom: 19 }),
+    'Relief': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+      { attribution: '&copy; OpenTopoMap (CC-BY-SA)', maxZoom: 17 }),
+    'Vélo': L.tileLayer('https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png',
+      { attribution: '&copy; CyclOSM, contributeurs OpenStreetMap', maxZoom: 19 }),
+  };
+  basemaps['Clair'].addTo(map);
+  L.control.layers(basemaps, null, { position: 'topright' }).addTo(map);
+
+  const markers = L.layerGroup().addTo(map);
+  let suppressMove = false;
+  let moveTimer = null;
+
+  function currentPoints() {
+    const el = document.getElementById('map-points');
+    return el ? JSON.parse(el.textContent) : [];
+  }
+
+  /* Scroll the list to the sessions recorded at a given place, and mark them. */
+  function focusPlace(id) {
+    const wrap = document.querySelector('.table-wrap');
+    if (!wrap) return;
+    wrap.querySelectorAll('tr.active').forEach((r) => r.classList.remove('active'));
+    const rows = wrap.querySelectorAll(`tr[data-place="${id}"]`);
+    if (!rows.length) return;
+    rows.forEach((r) => r.classList.add('active'));
+    // Measure against the scroll container so this works wherever it sits.
+    const delta =
+      rows[0].getBoundingClientRect().top - wrap.getBoundingClientRect().top;
+    wrap.scrollTo({
+      top: wrap.scrollTop + delta - wrap.clientHeight / 3,
+      behavior: 'smooth',
+    });
+  }
+
+  function renderMarkers() {
+    const points = currentPoints();
+    markers.clearLayers();
+    if (!points.length) return;
+    const max = Math.max(...points.map((p) => p.count));
+    points.forEach(function (p) {
+      L.circleMarker([p.lat, p.lon], {
+        radius: 7 + 13 * Math.sqrt(p.count / max),
+        color: '#2f6fed', weight: 2, fillColor: '#2f6fed', fillOpacity: 0.35,
+      })
+        .bindPopup(
+          `<strong>${p.city}</strong><br>${p.departement}<br>` +
+          `${p.count} séance${p.count > 1 ? 's' : ''} · ${p.km} km`
+        )
+        .on('click', function () { focusPlace(p.id); })
+        .addTo(markers);
+    });
+  }
+
+  function fitToPoints() {
+    const points = currentPoints();
+    if (!points.length) return;
+    // Unanimated, Leaflet fires moveend synchronously inside fitBounds, so the
+    // flag covers exactly this move. (A timer raced the zoom animation and let
+    // the refit's own moveend through, re-applying the map filter.)
+    suppressMove = true;
+    map.fitBounds(L.latLngBounds(points.map((p) => [p.lat, p.lon])).pad(0.25), { animate: false });
+    suppressMove = false;
+  }
+
+  function pushViewport() {
+    const b = map.getBounds();
+    bboxInput.value = [
+      b.getSouth().toFixed(5), b.getWest().toFixed(5),
+      b.getNorth().toFixed(5), b.getEast().toFixed(5),
+    ].join(',');
+    htmx.trigger(form, 'change');
+  }
+
+  map.on('moveend', function () {
+    if (suppressMove) return;
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(pushViewport, 250);
+  });
+
+  /* ---------- sorting and sport cards (both re-rendered on every swap) ---------- */
+  const orderInput = document.getElementById('order');
+  document.addEventListener('click', function (e) {
+    const header = e.target.closest('[data-sort]');
+    if (header) {
+      const key = header.dataset.sort;
+      const current = orderInput.value;
+      // Ascending, then descending, then back to the default order.
+      orderInput.value = current === key ? '-' + key : current === '-' + key ? '' : key;
+      htmx.trigger(form, 'change');
+      return;
+    }
+    if (e.target.closest('[data-clear-sports]')) {
+      form.querySelectorAll('input[name="sport"]:checked').forEach((box) => { box.checked = false; });
+      htmx.trigger(form, 'change');
+    }
+  });
+
+  // Delegated: the GPS notice's button is re-rendered on every filter change.
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('[data-reset-map]')) return;
+    clearTimeout(moveTimer);
+    bboxInput.value = '';
+    htmx.trigger(form, 'change');
+  });
+
+  // Markers refresh on every swap; the viewport is only auto-fitted on first
+  // load, so the map never fights the user for control of its own filter.
+  renderMarkers();
+  if (!bboxInput.value) fitToPoints();
+
+  document.body.addEventListener('htmx:afterSwap', function (e) {
+    if (e.target.id !== 'results') return;
+    renderCalendar();
+    renderMarkers();
+    if (!bboxInput.value) fitToPoints();
+  });
+})();
+</script>
+{% endblock %}

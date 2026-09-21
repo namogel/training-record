@@ -1,0 +1,8 @@
+requests>=2.32
+python-dotenv>=1.0
+
+Django>=6.0
+psycopg[binary]>=3.2
+dj-database-url>=2.2
+django-filter>=25.1
+django-htmx>=1.19

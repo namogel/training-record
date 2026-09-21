@@ -1,0 +1,387 @@
+:root {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --ink: #16181d;
+  --muted: #6b7280;
+  --line: #e3e6ea;
+  --accent: #2f6fed;
+  --accent-soft: #eaf0fe;
+  --radius: 10px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* ---- per-sport summary, beside the calendar ---- */
+.summary-col { display: flex; flex-direction: column; min-width: 0; }
+.summary-col > .label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 0.35rem;
+}
+.sport-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  gap: 0.6rem;
+  align-content: start;
+}
+/* Cards are also the sport filter: a <button> for "all", <label>s for sports. */
+.stat {
+  position: relative;
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  background: #fff;
+  font: inherit;
+  font-size: 0.74rem;
+  text-align: left;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: opacity 0.15s, border-color 0.15s;
+}
+.stat:hover { border-color: var(--accent); }
+.stat:focus-within, .stat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.stat.on { background: var(--accent-soft); border-color: var(--accent); }
+.stat.off { opacity: 0.55; }
+.stat.off:hover { opacity: 1; }
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.stat-name { font-weight: 600; color: var(--ink); font-size: 0.8rem; margin-bottom: 0.15rem; }
+.stat b { font-size: 1.15rem; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.2; }
+
+main { padding: 1.25rem 1.5rem 2rem; }
+
+/* ---- filters ---- */
+.filters {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  margin-bottom: 1.25rem;
+}
+.filter-body {
+  display: grid;
+  grid-template-columns: 750px minmax(0, 1fr);
+  gap: 1.25rem;
+  padding: 1rem;
+}
+@media (max-width: 1150px) {
+  .filter-body { grid-template-columns: 1fr; }
+}
+.slider-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem 1.5rem;
+  margin-top: 1.25rem;
+}
+.field > label, .field > .label {
+  display: block;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 0.35rem;
+}
+.field { min-width: 0; }
+/* The year only needs room for "2026", not the calendar's full width. */
+.cal-col .field select { width: auto; }
+.field select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  color: inherit;
+}
+
+/* ---- calendar ---- */
+.cal-col { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+/* About a month and a half: a month is its ~30px title plus ~5 week rows. */
+.calendar {
+  --week-h: 39px;
+  height: 365px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 0.78rem;
+  user-select: none;
+  overscroll-behavior: contain;
+}
+.cal-weekdays {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  padding: 0.25rem 0.2rem;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.68rem;
+  text-align: center;
+}
+.cal-month-name {
+  display: block;
+  width: 100%;
+  padding: 0.5rem 0.55rem 0.2rem;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+.cal-month-name:hover,
+.cal-month.selected .cal-month-name { color: var(--accent); }
+.cal-week {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  height: var(--week-h);
+  margin: 0 0.2rem;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.cal-week:hover { background: #f1f3f6; }
+.cal-week:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cal-week.selected { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.cal-day.in-month { background: var(--accent-soft); }
+/* Days of the neighbouring month, shown to complete the week's row. */
+.cal-day.cal-out { opacity: 0.4; }
+/* ...unless they belong to the selected month, which filters on them too. */
+.cal-day.cal-out.in-month { opacity: 1; }
+.cal-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  line-height: 1;
+  color: var(--muted);
+}
+.cal-day.has { color: var(--ink); font-weight: 600; }
+.cal-day.today .cal-num { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.cal-dots { display: flex; gap: 2px; height: 4px; }
+.cal-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.cal-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.cal-selection button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}
+.filter-actions { margin-top: 1.25rem; }
+.filter-actions a {
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-decoration: none;
+  border-bottom: 1px dotted var(--muted);
+}
+
+/* ---- layout ---- */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 38%);
+  gap: 1.25rem;
+  align-items: start;
+}
+@media (max-width: 1000px) {
+  .layout { grid-template-columns: 1fr; }
+  #map { height: 340px !important; }
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+/* ---- table ---- */
+.table-wrap { overflow-x: auto; max-height: 72vh; overflow-y: auto; }
+table { width: 100%; border-collapse: collapse; }
+thead th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  text-align: left;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  z-index: 1;
+}
+tbody td {
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+tbody tr:hover { background: #fafbfc; }
+tbody tr.active td { background: var(--accent-soft); }
+tbody tr.active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Sortable headers: the whole label is the button. */
+th .sort {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sort { color: var(--accent); }
+.sort-arrow { display: inline-block; min-width: 0.9em; margin-left: 0.2em; font-size: 0.85em; }
+.sport {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+.muted { color: var(--muted); }
+.polar-link { display: inline-flex; opacity: 0.75; }
+.polar-link:hover, .polar-link:focus-visible { opacity: 1; }
+.polar-link img { display: block; }
+.empty { padding: 2.5rem 1rem; text-align: center; color: var(--muted); }
+
+#map {
+  height: 72vh;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  z-index: 0;
+}
+.leaflet-container { border-radius: var(--radius); font: inherit; }
+
+.htmx-request .table-wrap { opacity: 0.5; transition: opacity 0.15s; }
+
+/* ---- dual range sliders ---- */
+.out {
+  font-weight: 600;
+  color: var(--accent);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.dual { position: relative; height: 26px; }
+.dual::before,
+.dual::after {
+  content: "";
+  position: absolute;
+  top: 11px;
+  height: 4px;
+  border-radius: 2px;
+}
+.dual::before { left: 0; right: 0; background: var(--line); }
+.dual::after {
+  left: var(--from, 0%);
+  right: calc(100% - var(--to, 100%));
+  background: var(--accent);
+}
+.dual input[type="range"] {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 26px;
+  margin: 0;
+  background: none;
+  appearance: none;
+  -webkit-appearance: none;
+  /* Let clicks through to whichever thumb is underneath, not the whole track. */
+  pointer-events: none;
+  z-index: 2;
+}
+.dual input[type="range"]:focus { outline: none; }
+.dual input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  pointer-events: auto;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--accent);
+  cursor: grab;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+.dual input[type="range"]::-moz-range-thumb {
+  pointer-events: auto;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--accent);
+  cursor: grab;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+/* ---- misc ---- */
+.unit { color: var(--muted); font-size: 0.78em; }
+.notice {
+  margin: 0;
+  padding: 0.6rem 1rem;
+  background: #fff8e1;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.85rem;
+  color: #7a5c00;
+}
+.notice-action {
+  margin-left: 0.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.filter-actions { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.filter-actions button {
+  font: inherit;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+  color: var(--ink);
+}
+.filter-actions button:hover { border-color: var(--accent); color: var(--accent); }
+.map-hint { font-size: 0.8rem; color: var(--muted); }

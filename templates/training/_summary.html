@@ -1,0 +1,22 @@
+{% load training_extras %}
+<button type="button" class="stat{% if not selected_sports %} on{% endif %}" data-clear-sports
+        title="Afficher tous les sports">
+  <span class="stat-name">Tous les sports</span>
+  <b>{{ totals.count }}</b>
+  <span>{{ totals.distance|km }} km</span>
+  <span>{{ totals.ascent|metres }} m D+</span>
+  <span>{{ totals.duration|hms|default:"—" }}</span>
+</button>
+{% for row in by_sport %}
+<label class="stat{% if row.selected %} on{% elif selected_sports %} off{% endif %}"
+       title="{% if row.selected %}Retirer{% else %}Filtrer sur{% endif %} {{ row.label|lower }}">
+  <input type="checkbox" class="visually-hidden" name="sport" value="{{ row.sport }}"{% if row.selected %} checked{% endif %}>
+  <span class="stat-name">{{ row.label }}</span>
+  <b>{{ row.count }}</b>
+  <span>{{ row.distance|km }} km</span>
+  <span>{{ row.ascent|metres }} m D+</span>
+  <span>{{ row.duration|hms|default:"—" }}</span>
+</label>
+{% empty %}
+<div class="stat muted">Aucune séance ne correspond à ces filtres.</div>
+{% endfor %}
