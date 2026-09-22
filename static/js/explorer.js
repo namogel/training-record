@@ -1,7 +1,7 @@
 /* Session explorer: loads every session once, then filters in the browser.
  *
- * Alpine drives the filters, the sport cards and the table. The calendar and
- * the Leaflet map are drawn imperatively after each change, as before.
+ * Alpine drives the filters, the sport cards and the table. The calendar, the
+ * volume chart and the Leaflet map are drawn imperatively after each change.
  */
 (function () {
   'use strict';
@@ -161,9 +161,10 @@
   /* Stats cards, which double as the sport filter.
    *
    * A selected sport keeps its card even at zero sessions, otherwise it could
-   * not be unticked once other filters had emptied it.
+   * not be unticked once other filters had emptied it. Each card wears its
+   * sport's colour in the volume chart.
    */
-  function sportCards(rows, selected, labels) {
+  function sportCards(rows, selected, labels, series) {
     const groups = new Map();
     for (const s of rows) {
       if (!groups.has(s.sport)) groups.set(s.sport, []);
@@ -174,6 +175,7 @@
       .map(([sport, group]) => ({
         sport,
         label: labels[sport],
+        color: series.get(sport).color,
         selected: selected.includes(sport),
         ...totalsOf(group),
       }))
@@ -199,13 +201,42 @@
   const MONTHS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet',
                   'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
   const WEEKDAYS = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
-  const MAX_DOTS = 3;
+  const MAX_MARKS = 3;
 
   function node(tag, className, text) {
     const el = document.createElement(tag);
     if (className) el.className = className;
     if (text !== undefined) el.textContent = text;
     return el;
+  }
+
+  /* Sport icons: the SVG sprite is inlined once so every <use> is a local
+   * reference. Returns the sports it has a glyph for; the others get a dot. */
+  async function loadIcons(url) {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) return new Set();
+      const holder = node('div');
+      holder.setAttribute('aria-hidden', 'true');
+      holder.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
+      holder.innerHTML = await response.text(); // our own static file
+      document.body.append(holder);
+      return new Set([...holder.querySelectorAll('symbol')].map((s) => s.id.replace(/^sport-/, '')));
+    } catch {
+      return new Set(); // the calendar still works with dots
+    }
+  }
+
+  function sportMark(session, icons) {
+    if (!icons.has(session.sport)) {
+      const dot = node('i', 'cal-dot');
+      dot.style.background = session.color;
+      return dot;
+    }
+    const icon = svg('svg', { class: 'cal-icon', 'aria-hidden': 'true' });
+    icon.style.color = session.color;
+    icon.append(svg('use', { href: `#sport-${session.sport}` }));
+    return icon;
   }
 
   function buildCalendar(cal, data) {
@@ -255,10 +286,12 @@
         const sessions = data.days[iso] || [];
         if (sessions.length) {
           cell.classList.add('has');
-          const dots = node('span', 'cal-dots');
-          for (let s = 0; s < Math.min(sessions.length, MAX_DOTS); s++) dots.append(node('i'));
-          cell.append(dots);
-          cell.title = `${sessions.length} séance${sessions.length > 1 ? 's' : ''} : ${sessions.join(', ')}`;
+          const marks = node('span', 'cal-marks');
+          sessions.slice(0, MAX_MARKS).forEach((s) => marks.append(sportMark(s, data.icons)));
+          if (sessions.length > MAX_MARKS) marks.append(node('span', 'cal-more', `+${sessions.length - MAX_MARKS}`));
+          cell.append(marks);
+          cell.title = `${sessions.length} séance${sessions.length > 1 ? 's' : ''} : `
+            + sessions.map((s) => s.label).join(', ');
         }
         if (iso === data.today) cell.classList.add('today');
         row.append(cell);
@@ -288,6 +321,213 @@
     } else {
       cal.scrollTop = cal.scrollHeight; // latest month at the bottom
     }
+  }
+
+  /* ---------- volume chart ---------- */
+  // Validated categorical order (colour-blind safe between neighbours). The
+  // sports practised most get a colour; past the palette they share "Autres".
+  const PALETTE = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#4a3aa7', '#e34948'];
+  const OTHER_COLOR = '#a3a29b';
+  const MONTHS_SHORT = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août',
+                        'sept.', 'oct.', 'nov.', 'déc.'];
+  const DAYS_SHORT = ['lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.'];
+  const CHART_HEIGHT = 190;
+
+  /* One series per sport, coloured from the whole history so a sport keeps
+   * its colour whatever the filters. */
+  function sportSeries(rows, labels) {
+    const counts = new Map();
+    for (const s of rows) counts.set(s.sport, (counts.get(s.sport) || 0) + 1);
+    const ranked = [...counts]
+      .sort((a, b) => b[1] - a[1] || collator.compare(labels[a[0]] || '', labels[b[0]] || ''))
+      .map(([sport]) => sport);
+    const coloured = ranked.length <= PALETTE.length ? ranked.length : PALETTE.length - 1;
+    const other = { key: '', label: 'Autres', color: OTHER_COLOR, order: coloured };
+    return new Map(ranked.map((sport, i) => [sport, i < coloured
+      ? { key: sport, label: labels[sport] || sport, color: PALETTE[i], order: i }
+      : other]));
+  }
+
+  /* The x axis: months of the year, weeks of the month or days of the week. */
+  function chartBuckets(f, today) {
+    const buckets = [];
+    const add = (key, label, title) => buckets.push({ key, label, title, values: new Map(), total: 0 });
+    if (f.week) {
+      const monday = mondayOf(parseDay(f.week));
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+        add(isoDay(d), `${DAYS_SHORT[i]} ${d.getDate()}`,
+          d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }));
+      }
+    } else if (f.month) {
+      const [y, m] = f.month.split('-').map(Number);
+      const last = new Date(y, m, 0);
+      for (let d = mondayOf(new Date(y, m - 1, 1)); d <= last;
+           d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7)) {
+        add(isoDay(d), `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`,
+          `Semaine du ${d.toLocaleDateString('fr-FR')}`);
+      }
+    } else {
+      // Like the calendar, the current year stops at this month.
+      const lastMonth = f.year === Number(today.slice(0, 4)) ? Number(today.slice(5, 7)) - 1 : 11;
+      for (let m = 0; m <= lastMonth; m++) {
+        add(`${f.year}-${pad(m + 1)}`, MONTHS_SHORT[m], `${MONTHS[m]} ${f.year}`);
+      }
+    }
+    return buckets;
+  }
+
+  /* Distances when every sport shown records them, durations otherwise, so
+   * the stack never adds kilometres to hours. */
+  function volumeChart(rows, f, today, series) {
+    const buckets = chartBuckets(f, today);
+    const index = new Map(buckets.map((b, i) => [b.key, i]));
+    const keyOf = f.week ? (s) => s.date
+      : f.month ? (s) => isoDay(mondayOf(parseDay(s.date)))
+      : (s) => s.date.slice(0, 7);
+    const withDistance = new Set(rows.filter((s) => s.distance).map((s) => s.sport));
+    const km = rows.every((s) => withDistance.has(s.sport));
+
+    const used = new Map(), others = new Set();
+    for (const s of rows) {
+      const bucket = buckets[index.get(keyOf(s))];
+      if (!bucket) continue;
+      const serie = series.get(s.sport);
+      const value = km ? (s.distance || 0) / 1000 : s.duration / 3600;
+      used.set(serie.key, serie);
+      if (!serie.key) others.add(s.label);
+      bucket.values.set(serie.key, (bucket.values.get(serie.key) || 0) + value);
+      bucket.total += value;
+    }
+
+    const step = f.week ? 'jour' : f.month ? 'semaine' : 'mois';
+    return {
+      title: km ? `Distance par ${step} (km)` : `Durée par ${step} (h)`,
+      format: km ? (v) => `${v.toFixed(1)} km` : (v) => formatSlider(Math.round(v * 60), '', 'duration'),
+      tick: km ? (v) => v.toLocaleString('fr-FR') : (v) => `${v.toLocaleString('fr-FR')} h`,
+      buckets,
+      series: [...used.values()]
+        .sort((a, b) => a.order - b.order)
+        .map((s) => (s.key ? s : { ...s, title: [...others].sort(collator.compare).join(', ') })),
+    };
+  }
+
+  /* Four or five round ticks covering max. */
+  function niceScale(max) {
+    if (!(max > 0)) return { top: 1, step: 1 };
+    const rough = max / 4;
+    const magnitude = 10 ** Math.floor(Math.log10(rough));
+    const step = [1, 2, 5, 10].map((m) => m * magnitude).find((s) => s >= rough);
+    return { top: Math.ceil(max / step) * step, step };
+  }
+
+  function svg(tag, attrs) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const name in attrs) el.setAttribute(name, attrs[name]);
+    return el;
+  }
+
+  // A column with rounded top corners and a square foot.
+  function columnPath(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h);
+    return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}`
+      + `Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+  }
+
+  function chartTooltip(bucket, chart) {
+    const tip = node('div', 'chart-tip');
+    tip.append(node('strong', '', bucket.title));
+    // Top of the stack first, as it reads on screen.
+    for (const s of chart.series.slice().reverse()) {
+      const value = bucket.values.get(s.key);
+      if (!value) continue;
+      const row = node('div', 'chart-tip-row');
+      const swatch = node('i');
+      swatch.style.background = s.color;
+      row.append(swatch, node('span', '', s.label), node('b', '', chart.format(value)));
+      tip.append(row);
+    }
+    const total = node('div', 'chart-tip-row chart-tip-total');
+    total.append(node('span', '', 'Total'), node('b', '', chart.format(bucket.total)));
+    tip.append(total);
+    return tip;
+  }
+
+  function drawVolumeChart(el, chart) {
+    el.replaceChildren();
+    const width = el.clientWidth;
+    if (!width || !chart) return; // hidden: redrawn by the resize observer once shown
+
+    const height = CHART_HEIGHT;
+    const m = { top: 8, bottom: 22, left: 48 };
+    const plotW = width - m.left, plotH = height - m.top - m.bottom;
+    const { top, step } = niceScale(Math.max(...chart.buckets.map((b) => b.total)));
+    const y = (v) => m.top + plotH - (v / top) * plotH;
+
+    const root = svg('svg', { width, height, role: 'img', 'aria-label': chart.title });
+    const highlight = svg('rect', { class: 'chart-hover', y: m.top, height: plotH, width: 0 });
+    root.append(highlight);
+
+    for (let i = 0; i * step <= top; i++) {
+      const value = Number((i * step).toPrecision(6));
+      const ty = Math.round(y(value)) + 0.5;
+      root.append(svg('line', { class: i ? 'chart-grid' : 'chart-base', x1: m.left, x2: width, y1: ty, y2: ty }));
+      const label = svg('text', { class: 'chart-tick', x: m.left - 6, y: ty + 4, 'text-anchor': 'end' });
+      label.textContent = chart.tick(value);
+      root.append(label);
+    }
+
+    const band = plotW / chart.buckets.length;
+    const barW = Math.min(24, band * 0.6);
+    const labelEvery = Math.ceil(44 / band); // thin the labels rather than overlap them
+    chart.buckets.forEach(function (b, i) {
+      const x = m.left + i * band + (band - barW) / 2;
+      const stack = chart.series.filter((s) => b.values.get(s.key) > 0);
+      let base = 0;
+      stack.forEach(function (s, j) {
+        const value = b.values.get(s.key);
+        const bottom = y(base), end = y(base + value);
+        base += value;
+        // A 2px gap in the surface colour between segments, not a stroke.
+        const h = Math.max(bottom - end - (j ? 2 : 0), 1);
+        const mark = j === stack.length - 1
+          ? svg('path', { d: columnPath(x, end, barW, h, 4) })
+          : svg('rect', { x, y: end, width: barW, height: h });
+        mark.setAttribute('fill', s.color);
+        root.append(mark);
+      });
+      if (i % labelEvery === 0) {
+        const label = svg('text', { class: 'chart-tick', x: m.left + (i + 0.5) * band, y: height - 6,
+          'text-anchor': 'middle' });
+        label.textContent = b.label;
+        root.append(label);
+      }
+    });
+
+    // Hit areas last, above the bars: the whole column band answers the hover.
+    let tip = null;
+    chart.buckets.forEach(function (b, i) {
+      const x = m.left + i * band;
+      const hit = svg('rect', { class: 'chart-hit', x, y: m.top, width: band, height: plotH });
+      hit.addEventListener('mouseenter', function () {
+        highlight.setAttribute('x', x);
+        highlight.setAttribute('width', band);
+        tip?.remove();
+        if (!b.total) { tip = null; return; }
+        tip = chartTooltip(b, chart);
+        el.append(tip);
+        const left = Math.min(Math.max(x + band / 2 - tip.offsetWidth / 2, 0), width - tip.offsetWidth);
+        tip.style.left = `${left}px`;
+        tip.style.bottom = `${height - m.top + 4}px`;
+      });
+      root.append(hit);
+    });
+    root.addEventListener('mouseleave', function () {
+      highlight.setAttribute('width', 0);
+      tip?.remove();
+      tip = null;
+    });
+    el.append(root);
   }
 
   /* ---------- map ---------- */
@@ -356,7 +596,7 @@
   }
 
   document.addEventListener('alpine:init', function () {
-    Alpine.data('explorer', function (dataUrl) {
+    Alpine.data('explorer', function (dataUrl, iconsUrl) {
       // Deliberately outside Alpine's reactive state: wrapping ~1000 rows or
       // Leaflet's objects in proxies would only slow them down (or break them).
       // Rows are also frozen, which keeps Alpine from proxying them later.
@@ -367,6 +607,9 @@
       let markers = null;
       let suppressMove = false;
       let calendarYear = null;
+      let series = new Map();
+      let chart = null;
+      let icons = new Set();
 
       return {
         ready: false,
@@ -384,12 +627,14 @@
         filters: null,
         results: {
           sessions: [], cards: [], totals: emptyTotals(), hiddenWithoutGps: 0, points: [],
+          chart: { title: '', series: [] },
         },
 
         async init() {
           // Synchronous part: runs before Alpine renders the children.
           this.filters = this.defaults();
 
+          const iconsLoaded = loadIcons(iconsUrl);
           try {
             const response = await fetch(dataUrl);
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -400,6 +645,8 @@
             this.bounds = data.bounds;
             this.today = data.today;
             this.years = [...new Set(all.map((s) => s.year))].sort((a, b) => b - a);
+            series = sportSeries(all, labels);
+            icons = await iconsLoaded;
           } catch (err) {
             this.error = `Impossible de charger les séances (${err.message}).`;
             return;
@@ -411,6 +658,8 @@
           map.on('moveend', () => {
             if (!suppressMove) this.filters.bbox = this.viewport();
           });
+          // Also covers the chart appearing, since it is hidden while empty.
+          new ResizeObserver(() => drawVolumeChart(this.$refs.chart, chart)).observe(this.$refs.chart);
 
           this.filters = this.fromUrl();
           this.ready = true;
@@ -489,15 +738,18 @@
           }
 
           const points = mapPoints(sessions, places);
+          chart = volumeChart(sessions, this.filters, this.today, series);
           this.results = {
             sessions: sortRows(sessions, this.filters.order),
-            cards: sportCards(sportPool, this.filters.sports, labels),
+            cards: sportCards(sportPool, this.filters.sports, labels, series),
             totals: totalsOf(sportPool),
             hiddenWithoutGps,
             points,
+            chart: { title: chart.title, series: chart.series },
           };
 
           this.drawCalendar(calendarPool);
+          drawVolumeChart(this.$refs.chart, chart);
           this.drawMarkers(points);
           // Only refit while the map is not itself a filter, so it never
           // fights the user for control of the viewport.
@@ -611,12 +863,15 @@
         drawCalendar(rows) {
           const cal = this.$refs.calendar;
           const days = {};
-          // Rows arrive newest first; dots and tooltips read oldest first.
-          for (let i = rows.length - 1; i >= 0; i--) (days[rows[i].date] ??= []).push(rows[i].label);
+          // Rows arrive newest first; icons and tooltips read oldest first.
+          for (let i = rows.length - 1; i >= 0; i--) {
+            const s = rows[i];
+            (days[s.date] ??= []).push({ sport: s.sport, label: s.label, color: series.get(s.sport).color });
+          }
           const sameYear = this.filters.year === calendarYear;
           const scroll = cal.scrollTop;
           calendarYear = this.filters.year;
-          buildCalendar(cal, { year: this.filters.year, today: this.today, days });
+          buildCalendar(cal, { year: this.filters.year, today: this.today, days, icons });
           paintSelection(cal, this.filters.month, this.filters.week);
           if (sameYear) cal.scrollTop = scroll;
           else scrollCalendarToDefault(cal);

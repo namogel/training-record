@@ -4,7 +4,7 @@
 {% block title %}Journal d'entraînement{% endblock %}
 
 {% block content %}
-<main x-data="explorer('{% url 'training:session_data' %}')">
+<main x-data="explorer('{% url 'training:session_data' %}', '{% static 'img/sports.svg' %}')">
   <section class="filters">
     <div class="filter-body">
       <div class="cal-col">
@@ -40,7 +40,8 @@
             <button type="button" class="stat" :class="cardClass(card)" :aria-pressed="String(card.selected)"
                     :title="`${card.selected ? 'Retirer' : 'Filtrer sur'} ${card.label.toLowerCase()}`"
                     @click="toggleSport(card.sport)">
-              <span class="stat-name" x-text="card.label"></span>
+              <span class="stat-name"><i class="swatch" :style="{ background: card.color }"></i><span
+                    x-text="card.label"></span></span>
               <b x-text="card.count"></b>
               <span x-text="`${km(card.distance)} km`"></span>
               <span x-text="`${metres(card.ascent)} m D+`"></span>
@@ -50,6 +51,19 @@
           <div class="stat muted" x-show="ready && !results.cards.length">
             Aucune séance ne correspond à ces filtres.
           </div>
+        </div>
+
+        {# Hidden while empty: the resize observer draws it once it has a width. #}
+        <div class="volume" x-show="ready && results.sessions.length">
+          <div class="volume-head">
+            <span class="label" x-text="results.chart.title"></span>
+            <ul class="chart-legend">
+              <template x-for="serie in results.chart.series" :key="serie.key">
+                <li :title="serie.title"><i :style="{ background: serie.color }"></i><span x-text="serie.label"></span></li>
+              </template>
+            </ul>
+          </div>
+          <div class="volume-chart" x-ref="chart"></div>
         </div>
 
         <template x-if="ready">
