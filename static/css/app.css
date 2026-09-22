@@ -33,7 +33,7 @@ body {
   gap: 0.6rem;
   align-content: start;
 }
-/* Cards are also the sport filter: a <button> for "all", <label>s for sports. */
+/* Cards are also the sport filter: "all" clears it, a sport card toggles itself. */
 .stat {
   position: relative;
   min-width: 0;
@@ -291,7 +291,6 @@ th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sor
 }
 .leaflet-container { border-radius: var(--radius); font: inherit; }
 
-.htmx-request .table-wrap { opacity: 0.5; transition: opacity 0.15s; }
 
 /* ---- dual range sliders ---- */
 .out {

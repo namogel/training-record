@@ -39,17 +39,8 @@ SPORT_LABELS_FR = {
 }
 
 
-def sport_label_expression() -> models.Case:
-    """sport_label() as SQL, so the database can sort by the French name."""
-    return models.Case(
-        *(models.When(sport=code, then=models.Value(label)) for code, label in SPORT_LABELS_FR.items()),
-        default=models.F("sport"),
-        output_field=models.CharField(),
-    )
-
-
 def sport_label(value: str | None) -> str:
-    """Polar's sport code as a French label, shared by the filters and the list."""
+    """Polar's sport code as a French label, used by the explorer's data and the session model."""
     if not value:
         return ""
     return SPORT_LABELS_FR.get(value, value.replace("_", " ").capitalize())
