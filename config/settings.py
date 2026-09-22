@@ -13,9 +13,6 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-change-me")
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]"]
 
-# Where polar.fetch writes downloaded sessions.
-POLAR_DATA_DIR = Path(os.environ.get("POLAR_DATA_DIR", BASE_DIR / "data" / "raw"))
-
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",

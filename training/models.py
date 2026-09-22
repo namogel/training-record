@@ -12,6 +12,8 @@ COORD_PRECISION = 3
 # Polar names sports in English SCREAMING_SNAKE. Anything missing here falls
 # back to a prettified version of the raw name rather than breaking the page.
 SPORT_LABELS_FR = {
+    "TRIATHLON": "Triathlon",
+    "FREE_MULTISPORT": "Multisport",
     "RUNNING": "Course à pied",
     "JOGGING": "Jogging",
     "TRAIL_RUNNING": "Trail",
@@ -87,7 +89,14 @@ class Place(models.Model):
 class TrainingSession(models.Model):
     """One Polar training session, flattened from its summary.json."""
 
-    polar_id = models.CharField(max_length=32, unique=True)
+    # Flow's training-session id: known only for sessions imported from Flow's web
+    # app before the API sync existed; AccessLink does not expose it (and its
+    # exercise id does not open the Flow page). The Polar Flow link is built from it.
+    polar_id = models.CharField(max_length=32, unique=True, null=True, blank=True)
+    # AccessLink v4 identifiers; the sync's key once a session has been linked.
+    # Mostly UUIDs, but older sessions come back with numeric ids, hence a string.
+    accesslink_id = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    exercise_id = models.CharField(max_length=32, blank=True)
 
     # Authoritative instant, in UTC. Polar reports local wall-clock time plus an
     # offset; see polar/summary.py for why the raw feed cannot be trusted here.
@@ -159,8 +168,10 @@ class TrainingSession(models.Model):
         return self.distance_m / 1000 if self.distance_m is not None else None
 
     @property
-    def polar_url(self) -> str:
-        """The session's page in the Polar Flow web app."""
+    def polar_url(self) -> str | None:
+        """The session's page in the Polar Flow web app, when its Flow id is known."""
+        if not self.polar_id:
+            return None
         return f"https://flow.polar.com/training/analysis/{self.polar_id}"
 
     @property

@@ -54,9 +54,9 @@
         <td class="num">{{ session.calories|default:"—" }}{% if session.calories %} <span class="unit">kcal</span>{% endif %}</td>
         <td>{{ session.place.city|default:"—" }}</td>
         <td class="muted">{{ session.place.departement|default:"—" }}</td>
-        <td><a class="polar-link" href="{{ session.polar_url }}" target="_blank" rel="noopener"
+        <td>{% if session.polar_url %}<a class="polar-link" href="{{ session.polar_url }}" target="_blank" rel="noopener"
                title="Ouvrir la séance dans Polar Flow"><img src="{% static 'img/polar.png' %}" alt=""
-               width="16" height="16"><span class="visually-hidden">Ouvrir dans Polar Flow</span></a></td>
+               width="16" height="16"><span class="visually-hidden">Ouvrir dans Polar Flow</span></a>{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>
