@@ -104,9 +104,9 @@
    * swims, indoor rides) rather than hiding them.
    */
   /* The picked day, month or week as a date range, or null. `until` stretches
-   * a month or week to a later one of the same kind, picked on the chart. */
+   * it to a later one of the same kind, picked on the chart or the calendar. */
   function periodRange(f) {
-    if (parseDay(f.day)) return { from: f.day, to: f.day };
+    if (parseDay(f.day)) return { from: f.day, to: f.until || f.day };
     if (/^\d{4}-\d{2}$/.test(f.month)) return { from: `${f.month}-01`, to: `${f.until || f.month}-31` };
     if (!parseDay(f.week)) return null;
     const last = mondayOf(parseDay(f.until || f.week));
@@ -332,13 +332,29 @@
     }
   }
 
+  /* The pickable period under the pointer: a month name, a week number or a
+   * day of the displayed year. While dragging over weeks, anywhere on a
+   * week's row counts. */
+  function calendarCell(target, kind) {
+    if (kind === 'week') {
+      const row = target.closest('.cal-week');
+      return row && { kind, value: row.dataset.week };
+    }
+    const name = target.closest('.cal-month-name');
+    if (name) return { kind: 'month', value: name.parentElement.dataset.month };
+    const number = target.closest('.cal-weeknum');
+    if (number) return { kind: 'week', value: number.parentElement.dataset.week };
+    const day = target.closest('.cal-day:not(.cal-other-year)');
+    return day && { kind: 'day', value: day.dataset.date };
+  }
+
   function paintSelection(cal, f) {
     cal.querySelectorAll('.selected, .in-month').forEach((n) => n.classList.remove('selected', 'in-month'));
     const range = periodRange(f);
     if (!range) return;
     const within = (value) => value >= range.from && value <= range.to;
     if (f.day) {
-      cal.querySelectorAll(`.cal-day[data-date="${f.day}"]`).forEach((n) => n.classList.add('selected'));
+      cal.querySelectorAll('.cal-day').forEach((n) => within(n.dataset.date) && n.classList.add('selected'));
     } else if (f.month) {
       cal.querySelectorAll('.cal-month')
         .forEach((n) => within(`${n.dataset.month}-01`) && n.classList.add('selected'));
@@ -823,11 +839,11 @@
           if (/^\d{4}-\d{2}$/.test(q.get('month'))) f.month = q.get('month');
           else if (parseDay(q.get('week'))) f.week = q.get('week');
           else if (parseDay(q.get('day'))) f.day = q.get('day');
-          // Only a later month or week of the same kind stretches the range.
+          // Only a later month, week or day of the same kind stretches the range.
           const until = q.get('until') || '';
-          if (f.month ? /^\d{4}-\d{2}$/.test(until) && until > f.month : f.week && parseDay(until) && until > f.week) {
-            f.until = until;
-          }
+          const kind = PERIODS.find((k) => f[k]);
+          const valid = kind === 'month' ? /^\d{4}-\d{2}$/.test(until) : parseDay(until);
+          if (kind && valid && until > f[kind]) f.until = until;
           f.sports = q.getAll('sport').filter((s) => s in labels);
           for (const name in RANGES) {
             const clamp = (v, fallback) => {
@@ -955,6 +971,8 @@
         },
 
         /* ---------- table ---------- */
+        sportColor: (sport) => series.get(sport)?.color,
+
         // Ascending, then descending, then back to the default order.
         cycleSort(key) {
           const current = this.filters.order;
@@ -980,6 +998,8 @@
         /* ---------- calendar ---------- */
         periodLabel() {
           const { month, week, day, until, year } = this.filters;
+          const short = (iso) => parseDay(iso).toLocaleDateString('fr-FR');
+          if (day && until) return `Du ${short(day)} au ${short(until)}`;
           if (day) {
             const text = parseDay(day).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
             return text[0].toUpperCase() + text.slice(1);
@@ -991,8 +1011,7 @@
           }
           if (week) {
             const range = periodRange(this.filters);
-            const day = (iso) => parseDay(iso).toLocaleDateString('fr-FR');
-            return until ? `Du ${day(range.from)} au ${day(range.to)}` : `Semaine du ${day(week)}`;
+            return until ? `Du ${short(range.from)} au ${short(range.to)}` : `Semaine du ${short(week)}`;
           }
           return `Toute l'année ${year}`;
         },
@@ -1010,8 +1029,8 @@
           this.pickRange(kind, value, value);
         },
 
-        /* Months or weeks from `a` to `b`, in either order. Picking exactly
-         * the current selection again clears it. */
+        /* Months, weeks or days from `a` to `b`, in either order. Picking
+         * exactly the current selection again clears it. */
         pickRange(kind, a, b) {
           const [from, to] = a <= b ? [a, b] : [b, a];
           const f = this.filters;
@@ -1022,14 +1041,40 @@
         },
 
         // Month names and week numbers are buttons, so the keyboard reaches
-        // them; day cells are for the mouse.
+        // them; day cells are for the mouse. Shift-click stretches from the
+        // start of a selection of the same kind, as on the chart.
         calendarClick(e) {
-          const name = e.target.closest('.cal-month-name');
-          if (name) return this.pickPeriod('month', name.parentElement.dataset.month);
-          const number = e.target.closest('.cal-weeknum');
-          if (number) return this.pickPeriod('week', number.parentElement.dataset.week);
-          const day = e.target.closest('.cal-day:not(.cal-other-year)');
-          if (day) this.pickPeriod('day', day.dataset.date);
+          const cell = calendarCell(e.target);
+          if (!cell) return;
+          const anchor = e.shiftKey && this.filters[cell.kind] || cell.value;
+          this.pickRange(cell.kind, anchor, cell.value);
+        },
+
+        /* Dragging across week numbers or days selects the weeks or days in
+         * between. The calendar only repaints while dragging; the filters
+         * change on release. A single-cell press is left to the click, and a
+         * drag's own click lands on a common ancestor, which picks nothing. */
+        calendarDrag(e) {
+          if (e.button !== 0) return;
+          const start = calendarCell(e.target);
+          if (!start || start.kind === 'month') return;
+          e.preventDefault(); // no text selection while dragging or shift-clicking
+          if (e.shiftKey) return;
+          const cal = this.$refs.calendar;
+          let end = start.value;
+          const move = (ev) => {
+            const cell = calendarCell(ev.target, start.kind);
+            if (cell?.kind !== start.kind || cell.value === end) return;
+            end = cell.value;
+            const [from, to] = start.value <= end ? [start.value, end] : [end, start.value];
+            paintSelection(cal, { [start.kind]: from, until: to });
+          };
+          cal.addEventListener('mouseover', move);
+          // On the window, so a drag released outside the calendar still ends.
+          window.addEventListener('mouseup', () => {
+            cal.removeEventListener('mouseover', move);
+            if (end !== start.value) this.pickRange(start.kind, start.value, end);
+          }, { once: true });
         },
 
         drawCalendar(rows) {

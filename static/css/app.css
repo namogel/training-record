@@ -390,8 +390,10 @@ th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sor
   display: inline-block;
   padding: 0.1rem 0.5rem;
   border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  /* --sport: the sport's colour in the volume chart. Darkened for the text,
+     which light hues (yellow, pink) would otherwise leave unreadable. */
+  background: color-mix(in srgb, var(--sport, var(--accent)) 16%, white);
+  color: color-mix(in srgb, var(--sport, var(--accent)) 75%, black);
   font-size: 0.78rem;
   font-weight: 500;
 }

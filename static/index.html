@@ -36,7 +36,7 @@
           </select>
         </div>
         <div class="calendar" x-ref="calendar" aria-label="Calendrier des séances"
-             @click="calendarClick($event)"></div>
+             @click="calendarClick($event)" @mousedown="calendarDrag($event)"></div>
         <div class="cal-selection">
           <span x-text="periodLabel()"></span>
           <button type="button" x-show="filters.month || filters.week || filters.day"
@@ -151,7 +151,7 @@
               <tr :data-place="s.place">
                 <td x-text="s.show.date"></td>
                 <td class="muted" x-text="s.time"></td>
-                <td><span class="sport" x-text="s.label"></span></td>
+                <td><span class="sport" :style="{ '--sport': sportColor(s.sport) }" x-text="s.label"></span></td>
                 <td class="num" x-text="s.show.duration"></td>
                 <td class="num"><span x-text="s.show.distance"></span>
                   <span class="unit" x-show="s.distance">km</span></td>
