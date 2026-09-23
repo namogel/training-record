@@ -689,8 +689,8 @@
   }
 
   document.addEventListener('alpine:init', function () {
-    // urls: { data, icons, sync }; csrf: the token for the sync POST.
-    Alpine.data('explorer', function (urls, csrf) {
+    // urls: { data, icons, sync }
+    Alpine.data('explorer', function (urls) {
       // Deliberately outside Alpine's reactive state: wrapping ~1000 rows or
       // Leaflet's objects in proxies would only slow them down (or break them).
       // Rows are also frozen, which keeps Alpine from proxying them later.
@@ -779,7 +779,7 @@
           this.syncing = true;
           this.sync = { message: '', failed: false };
           try {
-            const response = await fetch(urls.sync, { method: 'POST', headers: { 'X-CSRFToken': csrf } });
+            const response = await fetch(urls.sync, { method: 'POST' });
             if (!response.ok) {
               const body = await response.json().catch(() => ({}));
               throw new Error(body.message || `HTTP ${response.status}`);

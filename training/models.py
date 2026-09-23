@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import dataclass, fields
 
-from django.db import models
+import psycopg
+from psycopg import sql
+from psycopg.rows import class_row
 
 # Cache granularity for reverse geocoding. 3 decimals is ~110 m, so repeated
 # starts from the same trailhead or front door collapse onto one lookup.
@@ -46,28 +49,22 @@ def sport_label(value: str | None) -> str:
     return SPORT_LABELS_FR.get(value, value.replace("_", " ").capitalize())
 
 
-class Place(models.Model):
+@dataclass(kw_only=True)
+class Place:
     """A reverse-geocoded location, shared by every session starting nearby."""
 
-    latitude = models.FloatField()
-    longitude = models.FloatField()
-    city = models.CharField(max_length=120, blank=True, db_index=True)
-    postcode = models.CharField(max_length=16, blank=True)
-    departement = models.CharField(max_length=80, blank=True, db_index=True)
-    departement_code = models.CharField(max_length=8, blank=True)
-    region = models.CharField(max_length=100, blank=True)
-    country_code = models.CharField(max_length=2, blank=True)
-    label = models.CharField(max_length=255, blank=True)
-    source = models.CharField(max_length=20, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(
-                fields=["latitude", "longitude"], name="unique_place_coords"
-            )
-        ]
-        ordering = ["departement", "city"]
+    id: int | None = None
+    latitude: float
+    longitude: float
+    city: str = ""
+    postcode: str = ""
+    departement: str = ""
+    departement_code: str = ""
+    region: str = ""
+    country_code: str = ""
+    label: str = ""
+    source: str = ""
+    created_at: dt.datetime | None = None
 
     def __str__(self) -> str:
         return self.city or self.label or f"{self.latitude},{self.longitude}"
@@ -77,74 +74,60 @@ class Place(models.Model):
         return round(latitude, COORD_PRECISION), round(longitude, COORD_PRECISION)
 
 
-class TrainingSession(models.Model):
+@dataclass(kw_only=True)
+class TrainingSession:
     """One Polar training session, flattened from its summary.json."""
 
+    id: int | None = None
     # Flow's training-session id: known only for sessions imported from Flow's web
     # app before the API sync existed; AccessLink does not expose it (and its
     # exercise id does not open the Flow page). The Polar Flow link is built from it.
-    polar_id = models.CharField(max_length=32, unique=True, null=True, blank=True)
+    polar_id: str | None = None
     # AccessLink v4 identifiers; the sync's key once a session has been linked.
     # Mostly UUIDs, but older sessions come back with numeric ids, hence a string.
-    accesslink_id = models.CharField(max_length=64, unique=True, null=True, blank=True)
-    exercise_id = models.CharField(max_length=32, blank=True)
+    accesslink_id: str | None = None
+    exercise_id: str = ""
 
     # Authoritative instant, in UTC. Polar reports local wall-clock time plus an
     # offset; see polar/summary.py for why the raw feed cannot be trusted here.
-    started_at = models.DateTimeField(db_index=True)
-    timezone_offset_minutes = models.IntegerField(default=0)
-    # Calendar day where the session happened. Derived in save(); stored so date
+    started_at: dt.datetime
+    timezone_offset_minutes: int = 0
+    # Calendar day where the session happened. Derived on save; stored so date
     # filters agree with the list for sessions recorded outside the Paris zone.
-    local_date = models.DateField(db_index=True)
+    local_date: dt.date | None = None
 
-    sport = models.CharField(max_length=64, db_index=True)
-    sport_parent = models.CharField(max_length=64, blank=True)
+    sport: str
+    sport_parent: str = ""
 
-    duration = models.DurationField()
-    distance_m = models.FloatField(null=True, blank=True)
-    avg_speed_kmh = models.FloatField(null=True, blank=True)
-    max_speed_kmh = models.FloatField(null=True, blank=True)
-    ascent_m = models.FloatField(null=True, blank=True)
-    descent_m = models.FloatField(null=True, blank=True)
-    calories = models.IntegerField(null=True, blank=True)
-    hr_avg = models.IntegerField(null=True, blank=True)
-    hr_max = models.IntegerField(null=True, blank=True)
+    duration: dt.timedelta
+    distance_m: float | None = None
+    avg_speed_kmh: float | None = None
+    max_speed_kmh: float | None = None
+    ascent_m: float | None = None
+    descent_m: float | None = None
+    calories: int | None = None
+    hr_avg: int | None = None
+    hr_max: int | None = None
 
-    latitude = models.FloatField(null=True, blank=True)
-    longitude = models.FloatField(null=True, blank=True)
-    place = models.ForeignKey(
-        Place, null=True, blank=True, on_delete=models.SET_NULL, related_name="sessions"
-    )
+    latitude: float | None = None
+    longitude: float | None = None
+    place_id: int | None = None
 
-    device = models.CharField(max_length=80, blank=True)
-    name = models.CharField(max_length=200, blank=True)
-    note = models.TextField(blank=True)
+    device: str = ""
+    name: str = ""
+    note: str = ""
 
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        ordering = ["-started_at"]
-        indexes = [models.Index(fields=["sport", "-started_at"])]
+    created_at: dt.datetime | None = None
+    updated_at: dt.datetime | None = None
 
     def __str__(self) -> str:
         return f"{self.started_local:%Y-%m-%d} {self.sport_display}"
-
-    def save(self, *args, **kwargs):
-        self.local_date = self.started_local.date()
-        update_fields = kwargs.get("update_fields")
-        if update_fields is not None and {"started_at", "timezone_offset_minutes"} & set(
-            update_fields
-        ):
-            kwargs["update_fields"] = {*update_fields, "local_date"}
-        super().save(*args, **kwargs)
 
     @property
     def started_local(self) -> dt.datetime:
         """Wall-clock time where the session happened, as a naive datetime.
 
-        Naive on purpose: an aware value would be converted again to the project
-        timezone on render, shifting sessions recorded in other zones.
+        Naive on purpose: it is not an instant in any zone we know the rules of.
         """
         return (
             self.started_at + dt.timedelta(minutes=self.timezone_offset_minutes)
@@ -177,3 +160,71 @@ class TrainingSession(models.Model):
     @property
     def has_location(self) -> bool:
         return self.latitude is not None and self.longitude is not None
+
+
+# --- Queries ---
+
+# Columns the code writes; the database fills id, created_at and updated_at.
+_SESSION_COLUMNS = tuple(
+    f.name for f in fields(TrainingSession) if f.name not in ("id", "created_at", "updated_at")
+)
+_PLACE_COLUMNS = tuple(f.name for f in fields(Place) if f.name not in ("id", "created_at"))
+
+
+def _assignments(names) -> sql.Composable:
+    return sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(n)) for n in names)
+
+
+def sessions(conn: psycopg.Connection, where: str = "TRUE", params=()) -> list[TrainingSession]:
+    """Sessions matching a SQL condition, newest first."""
+    query = f"SELECT * FROM training_trainingsession WHERE {where} ORDER BY started_at DESC, id"
+    with conn.cursor(row_factory=class_row(TrainingSession)) as cur:
+        return cur.execute(query, params).fetchall()
+
+
+def save_session(
+    conn: psycopg.Connection, session: TrainingSession, only: list[str] | None = None
+) -> None:
+    """Insert a new session, or write the `only` fields (default all) of an existing one.
+
+    local_date is always written, derived from the start and its offset.
+    """
+    session.local_date = session.started_local.date()
+    if session.id is None:
+        query = sql.SQL(
+            "INSERT INTO training_trainingsession ({}, created_at, updated_at) "
+            "VALUES ({}, now(), now()) RETURNING id"
+        ).format(
+            sql.SQL(", ").join(map(sql.Identifier, _SESSION_COLUMNS)),
+            sql.SQL(", ").join(sql.Placeholder() * len(_SESSION_COLUMNS)),
+        )
+        values = [getattr(session, n) for n in _SESSION_COLUMNS]
+        session.id = conn.execute(query, values).fetchone()[0]
+        return
+    names = [*dict.fromkeys([*(only or _SESSION_COLUMNS), "local_date"])]
+    query = sql.SQL(
+        "UPDATE training_trainingsession SET {}, updated_at = now() WHERE id = %s"
+    ).format(_assignments(names))
+    conn.execute(query, [*(getattr(session, n) for n in names), session.id])
+
+
+def place_at(conn: psycopg.Connection, latitude: float, longitude: float) -> Place | None:
+    """The cached place for already rounded coordinates."""
+    with conn.cursor(row_factory=class_row(Place)) as cur:
+        return cur.execute(
+            "SELECT * FROM training_place WHERE latitude = %s AND longitude = %s",
+            (latitude, longitude),
+        ).fetchone()
+
+
+def add_place(conn: psycopg.Connection, place: Place) -> Place:
+    """Store a place, or return the one already cached at its coordinates."""
+    query = sql.SQL(
+        "INSERT INTO training_place ({}, created_at) VALUES ({}, now()) "
+        "ON CONFLICT (latitude, longitude) DO NOTHING"
+    ).format(
+        sql.SQL(", ").join(map(sql.Identifier, _PLACE_COLUMNS)),
+        sql.SQL(", ").join(sql.Placeholder() * len(_PLACE_COLUMNS)),
+    )
+    conn.execute(query, [getattr(place, n) for n in _PLACE_COLUMNS])
+    return place_at(conn, place.latitude, place.longitude)

@@ -9,8 +9,10 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
+import psycopg
+
 from .geocode import resolve_place
-from .models import TrainingSession
+from .models import TrainingSession, save_session, sessions
 
 START_TOLERANCE = dt.timedelta(seconds=2)
 
@@ -45,28 +47,25 @@ def model_values(fields: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
-def find_by_start(started_at: dt.datetime, **unlinked) -> TrainingSession | None:
-    """The session starting at this instant, optionally only among rows lacking an id.
-
-    e.g. find_by_start(t, accesslink_id__isnull=True)
-    """
-    return (
-        TrainingSession.objects.filter(
-            started_at__range=(started_at - START_TOLERANCE, started_at + START_TOLERANCE),
-            **unlinked,
-        )
-        .order_by("pk")
-        .first()
-    )
+def find_by_start(
+    conn: psycopg.Connection, started_at: dt.datetime, *, unlinked: bool = False
+) -> TrainingSession | None:
+    """The session starting at this instant; with `unlinked`, only among rows
+    not yet linked to an AccessLink session."""
+    where = "started_at BETWEEN %s AND %s"
+    if unlinked:
+        where += " AND accesslink_id IS NULL"
+    found = sessions(conn, where, (started_at - START_TOLERANCE, started_at + START_TOLERANCE))
+    return min(found, key=lambda s: s.id, default=None)
 
 
-def attach_place(session: TrainingSession, *, force: bool = False) -> bool:
+def attach_place(conn: psycopg.Connection, session: TrainingSession, *, force: bool = False) -> bool:
     """Reverse-geocode the start point if needed. True when a place was set."""
     if not session.has_location or (session.place_id and not force):
         return False
-    place = resolve_place(session.latitude, session.longitude)
+    place = resolve_place(conn, session.latitude, session.longitude)
     if place is None:
         return False
-    session.place = place
-    session.save(update_fields=["place"])
+    session.place_id = place.id
+    save_session(conn, session, ["place_id"])
     return True

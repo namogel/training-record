@@ -1,14 +1,19 @@
-{% extends "base.html" %}
-{% load static %}
-
-{% block title %}Journal d'entraînement{% endblock %}
-
-{% block content %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Journal d'entraînement</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
 <div class="app" x-data="explorer({
-       data: '{% url 'training:session_data' %}',
-       icons: '{% static 'img/sports.svg' %}',
-       sync: '{% url 'training:sync_polar' %}',
-     }, '{{ csrf_token }}')">
+       data: '/api/sessions.json',
+       icons: '/static/img/sports.svg',
+       sync: '/api/sync-polar',
+     })">
 <header class="app-header">
   <h1>Journal d'entraînement</h1>
   <div class="sync">
@@ -67,7 +72,7 @@
           </div>
         </div>
 
-        {# Hidden while empty: the resize observer draws it once it has a width. #}
+        <!-- Hidden while empty: the resize observer draws it once it has a width. -->
         <div class="volume" x-show="ready && results.chart.series.length">
           <div class="volume-head">
             <span class="label" x-text="results.chart.title"></span>
@@ -87,7 +92,7 @@
               <div class="field">
                 <span class="label"><span x-text="range.label"></span>
                   <output class="out" x-text="sliderText(range.name)"></output></span>
-                {# :max before :value, or the browser clamps the value to the default max of 100. #}
+                <!-- :max before :value, or the browser clamps the value to the default max of 100. -->
                 <div class="dual" :style="sliderFill(range.name)">
                   <input type="range" min="0" :max="bounds[range.name]" :step="step(range.name)"
                          :value="filters[range.name].min" @input="slide(range.name, 'min', $el)"
@@ -102,7 +107,7 @@
         </template>
 
         <div class="filter-actions">
-          <a href="{% url 'training:session_list' %}" @click.prevent="reset()">Réinitialiser les filtres</a>
+          <a href="/" @click.prevent="reset()">Réinitialiser les filtres</a>
           <button type="button" data-reset-map @click="resetMap()">Recentrer la carte</button>
           <span class="map-hint">
             Déplacez ou zoomez la carte pour filtrer par lieu. Cliquez sur un point
@@ -161,7 +166,7 @@
                 <td>
                   <template x-if="s.polar_url">
                     <a class="polar-link" :href="s.polar_url" target="_blank" rel="noopener"
-                       title="Ouvrir la séance dans Polar Flow"><img src="{% static 'img/polar.png' %}" alt=""
+                       title="Ouvrir la séance dans Polar Flow"><img src="/static/img/polar.png" alt=""
                        width="16" height="16"><span class="visually-hidden">Ouvrir dans Polar Flow</span></a>
                   </template>
                 </td>
@@ -175,9 +180,7 @@
   </div>
 </main>
 </div>
-{% endblock %}
-
-{% block scripts %}
-<script src="{% static 'js/explorer.js' %}"></script>
+<script src="/static/js/explorer.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.4/dist/cdn.min.js"></script>
-{% endblock %}
+</body>
+</html>

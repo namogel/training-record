@@ -13,9 +13,10 @@ from __future__ import annotations
 import logging
 import time
 
+import psycopg
 import requests
 
-from .models import Place
+from .models import Place, add_place, place_at
 
 BAN_URL = "https://api-adresse.data.gouv.fr/reverse/"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/reverse"
@@ -98,10 +99,10 @@ def _lookup_nominatim(latitude: float, longitude: float) -> dict | None:
     }
 
 
-def resolve_place(latitude: float, longitude: float) -> Place | None:
+def resolve_place(conn: psycopg.Connection, latitude: float, longitude: float) -> Place | None:
     """Place for these coordinates, from cache when possible. None if lookup fails."""
     lat, lon = Place.round_coords(latitude, longitude)
-    existing = Place.objects.filter(latitude=lat, longitude=lon).first()
+    existing = place_at(conn, lat, lon)
     if existing is not None:
         return existing
 
@@ -119,8 +120,6 @@ def resolve_place(latitude: float, longitude: float) -> Place | None:
         logger.warning("no reverse-geocoding result for %s,%s", lat, lon)
         return None
 
-    place, _ = Place.objects.get_or_create(
-        latitude=lat, longitude=lon, defaults=fields
-    )
+    place = add_place(conn, Place(latitude=lat, longitude=lon, **fields))
     logger.info("geocoded %s,%s -> %s (%s)", lat, lon, place, fields["source"])
     return place

@@ -1,8 +1,8 @@
 """Sync training sessions from Polar's AccessLink API (v4).
 
-    python manage.py sync_polar              # the last week or so (the regular sync)
-    python manage.py sync_polar --all        # full history, e.g. the first run
-    python manage.py sync_polar --dry-run    # report what would change, write nothing
+    python -m training.sync              # the last week or so (the regular sync)
+    python -m training.sync --all        # full history, e.g. the first run
+    python -m training.sync --dry-run    # report what would change, write nothing
 
 Needs a token from `python -m polar.accesslink authorize`.
 
@@ -14,11 +14,13 @@ average is distance over duration. Existing speeds are kept rather than refetche
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
+import sys
+from collections.abc import Callable
 from typing import Any
 
-from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Max
+import psycopg
 
 from polar.accesslink import (
     AccessLinkClient,
@@ -27,71 +29,76 @@ from polar.accesslink import (
     parse_session,
     sports_catalog,
 )
+from training.db import connect
 from training.importing import START_TOLERANCE, attach_place, find_by_start, model_values
-from training.models import TrainingSession
+from training.models import TrainingSession, save_session, sessions
 
 EARLIEST = dt.date(2010, 1, 1)
 DEFAULT_OVERLAP_DAYS = 7  # re-read recent days: late uploads and edits in Flow
 SPEED_STAT = "STATISTICS_TYPE_SPEED"
 
 
-class Command(BaseCommand):
-    help = "Sync training sessions from the Polar AccessLink API"
+def sync(
+    conn: psycopg.Connection,
+    since: dt.date | None = None,
+    *,
+    dry_run: bool = False,
+    geocode: bool = True,
+    report: Callable[[str], Any] = print,
+) -> str:
+    """Sync sessions from `since` (default: a week before the latest one stored).
 
-    def add_arguments(self, parser) -> None:
-        window = parser.add_mutually_exclusive_group()
-        window.add_argument("--since", type=dt.date.fromisoformat, metavar="YYYY-MM-DD")
-        window.add_argument("--all", action="store_true", help="the whole history")
-        parser.add_argument("--dry-run", action="store_true", help="report only, write nothing")
-        parser.add_argument("--no-geocode", action="store_true")
+    Progress goes to `report`; returns the summary line. Raises AccessLinkError
+    when Polar refuses (token, maintenance, API error).
+    """
+    return PolarSync(conn, report).run(since, dry_run=dry_run, geocode=geocode)
 
-    def handle(self, *args, **options) -> None:
-        try:
-            client = AccessLinkClient()
-            catalog = sports_catalog(client)
-            since = self._since(options)
-            until = dt.date.today() + dt.timedelta(days=1)
-            self.stdout.write(f"fetching sessions from {since} to {until}...")
-            payloads = client.training_sessions(since, until)
-        except AccessLinkError as exc:
-            raise CommandError(str(exc)) from exc
 
-        self._client = client
+class PolarSync:
+    def __init__(self, conn: psycopg.Connection, report: Callable[[str], Any]) -> None:
+        self.conn = conn
+        self.report = report
+        self._client = AccessLinkClient()
         self._stats_by_day: dict[dt.date, dict[str, dict[str, Any]]] = {}
+
+    def run(self, since: dt.date | None, *, dry_run: bool, geocode: bool) -> str:
+        catalog = sports_catalog(self._client)
+        since = since or self._default_since()
+        until = dt.date.today() + dt.timedelta(days=1)
+        self.report(f"fetching sessions from {since} to {until}...")
+        payloads = self._client.training_sessions(since, until)
+
         counts = {"new": 0, "linked": 0, "updated": 0, "unchanged": 0, "geocoded": 0}
         for payload in payloads:
-            outcome, changes, session = self._sync_one(payload, catalog, options["dry_run"])
+            outcome, changes, session = self._sync_one(payload, catalog, dry_run)
             counts[outcome] += 1
             if outcome in ("linked", "updated") and changes:
-                self.stdout.write(f"  {session}: {', '.join(changes)}")
-            if session and not options["dry_run"] and not options["no_geocode"]:
-                counts["geocoded"] += attach_place(session)
+                self.report(f"  {session}: {', '.join(changes)}")
+            if session and not dry_run and geocode:
+                counts["geocoded"] += attach_place(self.conn, session)
 
-        prefix = "[dry run] would sync" if options["dry_run"] else "synced"
-        self.stdout.write(
-            self.style.SUCCESS(
-                f"{prefix} {len(payloads)} sessions: {counts['new']} new, "
-                f"{counts['linked']} linked to existing rows, {counts['updated']} updated, "
-                f"{counts['unchanged']} unchanged, {counts['geocoded']} geocoded"
-            )
+        prefix = "[dry run] would sync" if dry_run else "synced"
+        summary = (
+            f"{prefix} {len(payloads)} sessions: {counts['new']} new, "
+            f"{counts['linked']} linked to existing rows, {counts['updated']} updated, "
+            f"{counts['unchanged']} unchanged, {counts['geocoded']} geocoded"
         )
+        self.report(summary)
+        return summary
 
-    def _since(self, options) -> dt.date:
-        if options["all"]:
-            return EARLIEST
-        if options["since"]:
-            return options["since"]
-        latest = TrainingSession.objects.aggregate(latest=Max("local_date"))["latest"]
+    def _default_since(self) -> dt.date:
+        latest = self.conn.execute("SELECT max(local_date) FROM training_trainingsession").fetchone()[0]
         return latest - dt.timedelta(days=DEFAULT_OVERLAP_DAYS) if latest else EARLIEST
 
     def _sync_one(self, payload, catalog, dry_run):
         fields = parse_session(payload, catalog)
         multisport = len(payload.get("exercises") or []) > 1
 
-        session = TrainingSession.objects.filter(accesslink_id=fields["accesslink_id"]).first()
+        found = sessions(self.conn, "accesslink_id = %s", (fields["accesslink_id"],))
+        session = found[0] if found else None
         linked_now = False
         if session is None:
-            session = find_by_start(fields["started_at"], accesslink_id__isnull=True)
+            session = find_by_start(self.conn, fields["started_at"], unlinked=True)
             linked_now = session is not None
         is_new = session is None
 
@@ -111,7 +118,7 @@ class Command(BaseCommand):
         if is_new:
             session = TrainingSession(**values)
             if not dry_run:
-                session.save()
+                save_session(self.conn, session)
             return "new", [], session
 
         values.pop("note")  # the API's list carries no notes; keep any we have
@@ -122,10 +129,11 @@ class Command(BaseCommand):
         ]
         # Only differing fields are written, so equal-but-less-precise API values
         # (start times to the second) never overwrite what is stored.
-        for name in [*changes, "accesslink_id", "exercise_id"]:
+        written = [*changes, "accesslink_id", "exercise_id"]
+        for name in written:
             setattr(session, name, values[name])
         if not dry_run and (changes or linked_now):
-            session.save()
+            save_session(self.conn, session, written)
         if linked_now:
             return "linked", changes, session
         return ("updated" if changes else "unchanged"), changes, session
@@ -162,3 +170,28 @@ def _differs(current: Any, new: Any) -> bool:
     if isinstance(current, dt.timedelta) and isinstance(new, dt.timedelta):
         return abs((current - new).total_seconds()) >= 0.001
     return current != new
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Sync training sessions from the Polar AccessLink API")
+    window = parser.add_mutually_exclusive_group()
+    window.add_argument("--since", type=dt.date.fromisoformat, metavar="YYYY-MM-DD")
+    window.add_argument("--all", action="store_true", help="the whole history")
+    parser.add_argument("--dry-run", action="store_true", help="report only, write nothing")
+    parser.add_argument("--no-geocode", action="store_true")
+    args = parser.parse_args(argv)
+
+    with connect() as conn:
+        try:
+            sync(
+                conn,
+                EARLIEST if args.all else args.since,
+                dry_run=args.dry_run,
+                geocode=not args.no_geocode,
+            )
+        except AccessLinkError as exc:
+            sys.exit(f"error: {exc}")
+
+
+if __name__ == "__main__":
+    main()

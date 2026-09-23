@@ -1,0 +1,134 @@
+"""The session explorer: one static page and the JSON it loads.
+
+    python -m training.web                            # http://localhost:8000
+    flask --app training.web run --port 8000 --debug  # with reloading
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import math
+
+from flask import Flask, request
+
+from polar.accesslink import AccessLinkError
+
+from .db import PROJECT_ROOT, connect
+from .models import TrainingSession, sessions, sport_label
+from .sync import sync
+
+logger = logging.getLogger(__name__)
+
+SYNC_DAYS = 7  # how far back the page's sync button looks
+
+app = Flask(__name__, static_folder=PROJECT_ROOT / "static")
+app.json.ensure_ascii = False
+app.json.sort_keys = False
+
+
+def _round_up(value: float, step: int) -> int:
+    return int(math.ceil((value or 0) / step) * step) or step
+
+
+def slider_bounds(conn) -> dict[str, int]:
+    """Upper ends of the range sliders, from the whole dataset so they stay put."""
+    duration, distance, ascent = conn.execute(
+        "SELECT max(duration), max(distance_m), max(ascent_m) FROM training_trainingsession"
+    ).fetchone()
+    return {
+        "duration": _round_up(duration.total_seconds() / 60 if duration else 0, 30),
+        "distance": _round_up((distance or 0) / 1000, 10),
+        "ascent": _round_up(ascent or 0, 100),
+    }
+
+
+@app.get("/")
+def session_list():
+    """The explorer page; its data comes from session_data."""
+    return app.send_static_file("index.html")
+
+
+def _round(value: float | None, digits: int) -> float | None:
+    return None if value is None else round(value, digits)
+
+
+def _session_row(session: TrainingSession) -> dict:
+    """One session, flattened for the browser, which does all the filtering.
+
+    Raw values only; the page formats them, since it also sorts on them.
+    """
+    started = session.started_local
+    return {
+        "id": session.id,
+        "ts": int(session.started_at.timestamp()),
+        "date": session.local_date.isoformat(),
+        "time": f"{started:%H:%M}",
+        "sport": session.sport,
+        "pace": session.uses_pace,
+        "duration": round(session.duration.total_seconds(), 1),
+        "distance": _round(session.distance_m, 2),
+        "speed": _round(session.avg_speed_kmh, 3),
+        "ascent": _round(session.ascent_m, 2),
+        "calories": session.calories,
+        "lat": _round(session.latitude, 5),
+        "lon": _round(session.longitude, 5),
+        "place": session.place_id,
+        "polar_url": session.polar_url,
+    }
+
+
+@app.get("/api/sessions.json")
+def session_data():
+    """Every session plus the lookups the explorer needs, in one response.
+
+    Sessions point at their place by id rather than repeating its name. Under
+    100 KB gzipped for the whole history, so the page loads it once and
+    filters locally instead of asking the server on every change.
+    """
+    with connect() as conn:
+        rows = sessions(conn)
+        places = conn.execute(
+            "SELECT id, city, departement, latitude, longitude FROM training_place"
+            " WHERE id IN (SELECT place_id FROM training_trainingsession)"
+        ).fetchall()
+        sports = [s for (s,) in conn.execute("SELECT DISTINCT sport FROM training_trainingsession")]
+        bounds = slider_bounds(conn)
+    return {
+        "sessions": [_session_row(s) for s in rows],
+        "places": {
+            id: {"city": city, "departement": departement, "lat": lat, "lon": lon}
+            for id, city, departement, lat, lon in places
+        },
+        "sports": {code: sport_label(code) for code in sports if code},
+        "bounds": bounds,
+        "today": dt.date.today().isoformat(),
+    }
+
+
+@app.post("/api/sync-polar")
+def sync_polar():
+    """The page's "Synchro Polar" button: the regular AccessLink sync over the past week.
+
+    Runs in the request, which takes a few seconds for a week of sessions. The
+    page then reloads session_data and works out what is new itself.
+    """
+    # In place of a CSRF token: browsers mark a post from another site's page.
+    if request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+        return {"message": "cross-site request refused"}, 403
+    since = dt.date.today() - dt.timedelta(days=SYNC_DAYS)
+    try:
+        with connect() as conn:
+            summary = sync(conn, since, report=logger.info)
+    except AccessLinkError as exc:  # Polar said no: token, maintenance, API error
+        logger.warning("Polar sync failed: %s", exc)
+        return {"message": str(exc)}, 502
+    except Exception as exc:  # anything else is a bug or the network: keep the trace
+        logger.exception("Polar sync failed")
+        return {"message": str(exc)}, 502
+    return {"message": summary}
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    app.run(port=8000)
