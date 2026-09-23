@@ -4,7 +4,21 @@
 {% block title %}Journal d'entraînement{% endblock %}
 
 {% block content %}
-<main x-data="explorer('{% url 'training:session_data' %}', '{% static 'img/sports.svg' %}')">
+<div class="app" x-data="explorer({
+       data: '{% url 'training:session_data' %}',
+       icons: '{% static 'img/sports.svg' %}',
+       sync: '{% url 'training:sync_polar' %}',
+     }, '{{ csrf_token }}')">
+<header class="app-header">
+  <h1>Journal d'entraînement</h1>
+  <div class="sync">
+    <span class="sync-status" :class="{ failed: sync.failed }" x-text="sync.message" role="status"></span>
+    <button type="button" @click="syncPolar()" :disabled="syncing || !ready"
+            title="Récupérer les séances Polar des 7 derniers jours"
+            x-text="syncing ? 'Synchro en cours…' : 'Synchro Polar'"></button>
+  </div>
+</header>
+<main>
   <section class="filters">
     <div class="filter-body">
       <div class="cal-col">
@@ -17,11 +31,11 @@
           </select>
         </div>
         <div class="calendar" x-ref="calendar" aria-label="Calendrier des séances"
-             @click="calendarClick($event)" @keydown="calendarKey($event)"></div>
+             @click="calendarClick($event)"></div>
         <div class="cal-selection">
           <span x-text="periodLabel()"></span>
-          <button type="button" x-show="filters.month || filters.week"
-                  @click="filters.month = filters.week = ''">Toute l'année</button>
+          <button type="button" x-show="filters.month || filters.week || filters.day"
+                  @click="clearPeriod()">Toute l'année</button>
         </div>
       </div>
 
@@ -54,14 +68,15 @@
         </div>
 
         {# Hidden while empty: the resize observer draws it once it has a width. #}
-        <div class="volume" x-show="ready && results.sessions.length">
+        <div class="volume" x-show="ready && results.chart.series.length">
           <div class="volume-head">
             <span class="label" x-text="results.chart.title"></span>
-            <ul class="chart-legend">
-              <template x-for="serie in results.chart.series" :key="serie.key">
-                <li :title="serie.title"><i :style="{ background: serie.color }"></i><span x-text="serie.label"></span></li>
-              </template>
-            </ul>
+            <div class="unit-toggle" role="group" aria-label="Unité de temps">
+              <button type="button" :aria-pressed="String(filters.yearBy === 'month')"
+                      @click="filters.yearBy = 'month'">Mois</button>
+              <button type="button" :aria-pressed="String(filters.yearBy === 'week')"
+                      @click="filters.yearBy = 'week'">Semaines</button>
+            </div>
           </div>
           <div class="volume-chart" x-ref="chart"></div>
         </div>
@@ -159,6 +174,7 @@
     <div id="map" x-ref="map"></div>
   </div>
 </main>
+</div>
 {% endblock %}
 
 {% block scripts %}

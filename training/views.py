@@ -1,13 +1,24 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
+import logging
 import math
 
+from django.core.management import CommandError, call_command
 from django.db.models import Max
 from django.http import JsonResponse
 from django.shortcuts import render
+from django.views.decorators.http import require_POST
+
+from polar.accesslink import AccessLinkError
 
 from .models import Place, TrainingSession, sport_label
+
+
+logger = logging.getLogger(__name__)
+
+SYNC_DAYS = 7  # how far back the page's sync button looks
 
 
 def _round_up(value: float, step: int) -> int:
@@ -89,3 +100,25 @@ def session_data(request):
         },
         json_dumps_params={"ensure_ascii": False},
     )
+
+
+@require_POST
+def sync_polar(request):
+    """The page's "Synchro Polar" button: the regular AccessLink sync over the past week.
+
+    Runs in the request, which takes a few seconds for a week of sessions. The
+    page then reloads session_data and works out what is new itself.
+    """
+    since = dt.date.today() - dt.timedelta(days=SYNC_DAYS)
+    output = io.StringIO()
+    try:
+        call_command("sync_polar", since=since, stdout=output, no_color=True)
+    except (AccessLinkError, CommandError) as exc:  # Polar said no: token, maintenance, API error
+        logger.warning("Polar sync failed: %s", exc)
+        return JsonResponse({"message": str(exc)}, status=502)
+    except Exception as exc:  # anything else is a bug or the network: keep the trace
+        logger.exception("Polar sync failed")
+        return JsonResponse({"message": str(exc)}, status=502)
+    lines = output.getvalue().strip().splitlines()
+    return JsonResponse({"message": lines[-1] if lines else ""})
+

@@ -103,16 +103,21 @@
    * not filter at all, and a maximum keeps rows with nothing recorded (pool
    * swims, indoor rides) rather than hiding them.
    */
+  /* The picked day, month or week as a date range, or null. `until` stretches
+   * a month or week to a later one of the same kind, picked on the chart. */
+  function periodRange(f) {
+    if (parseDay(f.day)) return { from: f.day, to: f.day };
+    if (/^\d{4}-\d{2}$/.test(f.month)) return { from: `${f.month}-01`, to: `${f.until || f.month}-31` };
+    if (!parseDay(f.week)) return null;
+    const last = mondayOf(parseDay(f.until || f.week));
+    return {
+      from: isoDay(mondayOf(parseDay(f.week))),
+      to: isoDay(new Date(last.getFullYear(), last.getMonth(), last.getDate() + 6)),
+    };
+  }
+
   function compile(f) {
-    let from = '', to = '';
-    if (/^\d{4}-\d{2}$/.test(f.month)) {
-      from = `${f.month}-01`;
-      to = `${f.month}-31`;
-    } else if (parseDay(f.week)) {
-      const monday = mondayOf(parseDay(f.week));
-      from = isoDay(monday);
-      to = isoDay(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6));
-    }
+    const { from, to } = periodRange(f) || { from: '', to: '' };
 
     const sports = new Set(f.sports);
     const ranges = Object.entries(RANGES).map(([name, spec]) => ({
@@ -182,18 +187,33 @@
       .sort((a, b) => b.count - a.count || collator.compare(a.label, b.label));
   }
 
-  /* One marker per city, sized by how many sessions started there. */
+  /* One marker per city, sized by how many sessions started there. Places are
+   * geocoding cache cells (~110 m), so a city usually spans many of them: the
+   * marker sits at the sessions' average start, and remembers every place id
+   * so a click can highlight all of the city's rows. */
   function mapPoints(rows, places) {
-    const byPlace = new Map();
+    const byCity = new Map();
     for (const s of rows) {
       if (s.place == null) continue;
-      const point = byPlace.get(s.place) || { id: s.place, ...places[s.place], count: 0, metres: 0 };
+      const place = places[s.place];
+      const key = place.city ? `${place.city}|${place.departement}` : `#${s.place}`;
+      const point = byCity.get(key) ||
+        { city: place.city, departement: place.departement, ids: new Set(), count: 0, metres: 0, latSum: 0, lonSum: 0 };
+      point.ids.add(s.place);
       point.count += 1;
       point.metres += s.distance || 0;
-      byPlace.set(s.place, point);
+      point.latSum += place.lat;
+      point.lonSum += place.lon;
+      byCity.set(key, point);
     }
-    return [...byPlace.values()]
-      .map((p) => ({ ...p, km: Math.round(p.metres / 100) / 10 }))
+    return [...byCity.values()]
+      .map(({ latSum, lonSum, ids, ...p }) => ({
+        ...p,
+        ids: [...ids],
+        lat: latSum / p.count,
+        lon: lonSum / p.count,
+        km: Math.round(p.metres / 100) / 10,
+      }))
       .sort((a, b) => b.count - a.count);
   }
 
@@ -201,6 +221,7 @@
   const MONTHS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet',
                   'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
   const WEEKDAYS = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
+  const PERIODS = ['month', 'week', 'day'];
   const MAX_MARKS = 3;
 
   function node(tag, className, text) {
@@ -239,9 +260,17 @@
     return icon;
   }
 
+  // ISO 8601: week 1 is the one holding the year's first Thursday.
+  function isoWeek(monday) {
+    const thursday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 3);
+    const days = Math.round((thursday - new Date(thursday.getFullYear(), 0, 1)) / 86400000);
+    return Math.floor(days / 7) + 1;
+  }
+
   function buildCalendar(cal, data) {
     cal.replaceChildren();
     const head = node('div', 'cal-weekdays');
+    head.append(node('span', 'cal-weeknum-head', 'S.'));
     WEEKDAYS.forEach((w) => head.append(node('span', '', w)));
     cal.append(head);
 
@@ -273,9 +302,10 @@
 
       const row = node('div', 'cal-week');
       row.dataset.week = isoDay(monday);
-      row.tabIndex = 0;
-      row.setAttribute('role', 'button');
-      row.title = `Semaine du ${monday.toLocaleDateString('fr-FR')}`;
+      const number = node('button', 'cal-weeknum', isoWeek(monday));
+      number.type = 'button';
+      number.title = `Filtrer sur la semaine du ${monday.toLocaleDateString('fr-FR')}`;
+      row.append(number);
       for (let i = 0; i < 7; i++) {
         const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
         const iso = isoDay(date);
@@ -283,6 +313,8 @@
         cell.dataset.date = iso;
         cell.append(node('span', 'cal-num', date.getDate()));
         if (date.getFullYear() !== data.year || date.getMonth() !== m) cell.classList.add('cal-out');
+        // Days of the neighbouring years belong to another year's filter.
+        if (date.getFullYear() !== data.year) cell.classList.add('cal-other-year');
         const sessions = data.days[iso] || [];
         if (sessions.length) {
           cell.classList.add('has');
@@ -300,27 +332,38 @@
     }
   }
 
-  function paintSelection(cal, month, week) {
+  function paintSelection(cal, f) {
     cal.querySelectorAll('.selected, .in-month').forEach((n) => n.classList.remove('selected', 'in-month'));
-    if (month) {
-      cal.querySelector(`.cal-month[data-month="${month}"]`)?.classList.add('selected');
+    const range = periodRange(f);
+    if (!range) return;
+    const within = (value) => value >= range.from && value <= range.to;
+    if (f.day) {
+      cal.querySelectorAll(`.cal-day[data-date="${f.day}"]`).forEach((n) => n.classList.add('selected'));
+    } else if (f.month) {
+      cal.querySelectorAll('.cal-month')
+        .forEach((n) => within(`${n.dataset.month}-01`) && n.classList.add('selected'));
       // Day by day: a month's first days can sit in the previous month's block.
-      cal.querySelectorAll(`.cal-day[data-date^="${month}-"]`)
-        .forEach((n) => n.classList.add('in-month'));
-    } else if (week) {
-      cal.querySelectorAll(`.cal-week[data-week="${week}"]`)
-        .forEach((n) => n.classList.add('selected'));
+      cal.querySelectorAll('.cal-day').forEach((n) => within(n.dataset.date) && n.classList.add('in-month'));
+    } else {
+      cal.querySelectorAll('.cal-week').forEach((n) => within(n.dataset.week) && n.classList.add('selected'));
     }
   }
 
-  function scrollCalendarToDefault(cal) {
-    const target = cal.querySelector('.cal-week.selected, .cal-month.selected');
-    if (target) {
-      const delta = target.getBoundingClientRect().top - cal.getBoundingClientRect().top;
-      cal.scrollTop += delta - cal.clientHeight / 3;
-    } else {
+  /* Bring the selection into view, or show the latest month if there is none.
+   * Animated when following a pick made elsewhere on the page. */
+  function scrollCalendarToDefault(cal, smooth = false) {
+    const target = cal.querySelector('.cal-week.selected, .cal-month.selected, .cal-day.selected');
+    if (!target) {
       cal.scrollTop = cal.scrollHeight; // latest month at the bottom
+      return;
     }
+    const box = cal.getBoundingClientRect(), place = target.getBoundingClientRect();
+    // Already in view (below the sticky weekday header): leave it be.
+    if (smooth && place.top >= box.top + 30 && place.bottom <= box.bottom) return;
+    cal.scrollTo({
+      top: cal.scrollTop + place.top - box.top - cal.clientHeight / 3,
+      behavior: smooth ? 'smooth' : 'instant',
+    });
   }
 
   /* ---------- volume chart ---------- */
@@ -348,30 +391,37 @@
       : other]));
   }
 
-  /* The x axis: months of the year, weeks of the month or days of the week. */
-  function chartBuckets(f, today) {
+  /* The whole year, by week or by month as picked with the toggle; the
+   * picked month or week is highlighted, not zoomed into. */
+  const UNIT_KEYS = {
+    week: (date) => isoDay(mondayOf(parseDay(date))),
+    month: (date) => date.slice(0, 7),
+  };
+
+  function chartBuckets(year, unit, today) {
+    const first = new Date(year, 0, 1);
+    let last = new Date(year, 11, 31);
+    if (isoDay(last) > today) last = parseDay(today); // like the calendar, stop today
+
     const buckets = [];
-    const add = (key, label, title) => buckets.push({ key, label, title, values: new Map(), total: 0 });
-    if (f.week) {
-      const monday = mondayOf(parseDay(f.week));
-      for (let i = 0; i < 7; i++) {
-        const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
-        add(isoDay(d), `${DAYS_SHORT[i]} ${d.getDate()}`,
-          d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }));
-      }
-    } else if (f.month) {
-      const [y, m] = f.month.split('-').map(Number);
-      const last = new Date(y, m, 0);
-      for (let d = mondayOf(new Date(y, m - 1, 1)); d <= last;
-           d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7)) {
-        add(isoDay(d), `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`,
-          `Semaine du ${d.toLocaleDateString('fr-FR')}`);
+    const add = (from, to, label, title) => buckets.push({
+      key: UNIT_KEYS[unit](isoDay(from)), from: isoDay(from), to: isoDay(to),
+      label, title, values: new Map(), total: 0,
+    });
+    if (unit === 'month') {
+      for (let d = first; d <= last; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
+        add(d, new Date(d.getFullYear(), d.getMonth() + 1, 0),
+          MONTHS_SHORT[d.getMonth()], `${MONTHS[d.getMonth()]} ${d.getFullYear()}`);
       }
     } else {
-      // Like the calendar, the current year stops at this month.
-      const lastMonth = f.year === Number(today.slice(0, 4)) ? Number(today.slice(5, 7)) - 1 : 11;
-      for (let m = 0; m <= lastMonth; m++) {
-        add(`${f.year}-${pad(m + 1)}`, MONTHS_SHORT[m], `${MONTHS[m]} ${f.year}`);
+      // Only the first week of each month is labelled, by the month's name.
+      // The first week can start in December.
+      let labelled = -1;
+      for (let d = mondayOf(first); d <= last; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7)) {
+        const month = d < first ? 0 : d.getMonth();
+        add(d, new Date(d.getFullYear(), d.getMonth(), d.getDate() + 6),
+          month === labelled ? '' : MONTHS_SHORT[month], `Semaine du ${d.toLocaleDateString('fr-FR')}`);
+        labelled = month;
       }
     }
     return buckets;
@@ -380,17 +430,15 @@
   /* Distances when every sport shown records them, durations otherwise, so
    * the stack never adds kilometres to hours. */
   function volumeChart(rows, f, today, series) {
-    const buckets = chartBuckets(f, today);
+    const unit = f.yearBy;
+    const buckets = chartBuckets(f.year, unit, today);
     const index = new Map(buckets.map((b, i) => [b.key, i]));
-    const keyOf = f.week ? (s) => s.date
-      : f.month ? (s) => isoDay(mondayOf(parseDay(s.date)))
-      : (s) => s.date.slice(0, 7);
     const withDistance = new Set(rows.filter((s) => s.distance).map((s) => s.sport));
     const km = rows.every((s) => withDistance.has(s.sport));
 
     const used = new Map(), others = new Set();
     for (const s of rows) {
-      const bucket = buckets[index.get(keyOf(s))];
+      const bucket = buckets[index.get(UNIT_KEYS[unit](s.date))];
       if (!bucket) continue;
       const serie = series.get(s.sport);
       const value = km ? (s.distance || 0) / 1000 : s.duration / 3600;
@@ -400,9 +448,13 @@
       bucket.total += value;
     }
 
-    const step = f.week ? 'jour' : f.month ? 'semaine' : 'mois';
+    const range = periodRange(f);
+    for (const b of buckets) b.selected = !range || (b.from <= range.to && b.to >= range.from);
+
+    const step = unit === 'week' ? 'semaine' : 'mois';
     return {
-      title: km ? `Distance par ${step} (km)` : `Durée par ${step} (h)`,
+      unit,
+      title: km ? `Distance par ${step} en ${f.year} (km)` : `Durée par ${step} en ${f.year} (h)`,
       format: km ? (v) => `${v.toFixed(1)} km` : (v) => formatSlider(Math.round(v * 60), '', 'duration'),
       tick: km ? (v) => v.toLocaleString('fr-FR') : (v) => `${v.toLocaleString('fr-FR')} h`,
       buckets,
@@ -453,7 +505,10 @@
     return tip;
   }
 
-  function drawVolumeChart(el, chart) {
+  /* onPick(first, last, extend) runs when a bar is clicked or activated from
+   * the keyboard (first === last), when a drag across bars ends, and with
+   * extend set on shift-click, to stretch the selection up to that bar. */
+  function drawVolumeChart(el, chart, onPick) {
     el.replaceChildren();
     const width = el.clientWidth;
     if (!width || !chart) return; // hidden: redrawn by the resize observer once shown
@@ -479,7 +534,7 @@
 
     const band = plotW / chart.buckets.length;
     const barW = Math.min(24, band * 0.6);
-    const labelEvery = Math.ceil(44 / band); // thin the labels rather than overlap them
+    let labelEnd = -Infinity; // right edge of the last label drawn
     chart.buckets.forEach(function (b, i) {
       const x = m.left + i * band + (band - barW) / 2;
       const stack = chart.series.filter((s) => b.values.get(s.key) > 0);
@@ -494,24 +549,44 @@
           ? svg('path', { d: columnPath(x, end, barW, h, 4) })
           : svg('rect', { x, y: end, width: barW, height: h });
         mark.setAttribute('fill', s.color);
+        if (!b.selected) mark.classList.add('chart-dim');
         root.append(mark);
       });
-      if (i % labelEvery === 0) {
-        const label = svg('text', { class: 'chart-tick', x: m.left + (i + 0.5) * band, y: height - 6,
-          'text-anchor': 'middle' });
+      // Skip a label that would run into the previous one (~6px a character).
+      const centre = m.left + (i + 0.5) * band, half = b.label.length * 3 + 4;
+      if (b.label && centre - half >= labelEnd) {
+        const label = svg('text', { class: 'chart-tick', x: centre, y: height - 6, 'text-anchor': 'middle' });
         label.textContent = b.label;
         root.append(label);
+        labelEnd = centre + half;
       }
     });
 
-    // Hit areas last, above the bars: the whole column band answers the hover.
+    // Hit areas last, above the bars: the whole column band answers the
+    // hover and the click, which is easier to aim at than a thin bar.
     let tip = null;
+    let dragFrom = null, dragTo = null;
+    const hide = function () {
+      if (dragFrom !== null) return; // the drag keeps its band until the button is released
+      highlight.setAttribute('width', 0);
+      tip?.remove();
+      tip = null;
+    };
+    const span = function (i, j) {
+      highlight.setAttribute('x', m.left + Math.min(i, j) * band);
+      highlight.setAttribute('width', (Math.abs(j - i) + 1) * band);
+    };
     chart.buckets.forEach(function (b, i) {
       const x = m.left + i * band;
-      const hit = svg('rect', { class: 'chart-hit', x, y: m.top, width: band, height: plotH });
-      hit.addEventListener('mouseenter', function () {
-        highlight.setAttribute('x', x);
-        highlight.setAttribute('width', band);
+      const hit = svg('rect', { class: 'chart-hit', x, y: m.top, width: band, height: plotH,
+        tabindex: 0, role: 'button', 'aria-label': `Filtrer sur : ${b.title.toLowerCase()}` });
+      const show = function () {
+        if (dragFrom !== null) {
+          dragTo = i;
+          span(dragFrom, dragTo);
+          return;
+        }
+        span(i, i);
         tip?.remove();
         if (!b.total) { tip = null; return; }
         tip = chartTooltip(b, chart);
@@ -519,14 +594,32 @@
         const left = Math.min(Math.max(x + band / 2 - tip.offsetWidth / 2, 0), width - tip.offsetWidth);
         tip.style.left = `${left}px`;
         tip.style.bottom = `${height - m.top + 4}px`;
+      };
+      hit.addEventListener('mouseenter', show);
+      hit.addEventListener('focus', show);
+      hit.addEventListener('blur', hide);
+      hit.addEventListener('mousedown', function (e) {
+        if (e.button !== 0) return;
+        e.preventDefault(); // no text selection while dragging
+        if (e.shiftKey) return onPick(b, b, true);
+        tip?.remove();
+        tip = null;
+        dragFrom = dragTo = i;
+        // On the window, so a drag released outside the chart still ends.
+        window.addEventListener('mouseup', function () {
+          const [first, last] = [chart.buckets[dragFrom], chart.buckets[dragTo]];
+          dragFrom = dragTo = null;
+          onPick(first, last, false);
+        }, { once: true });
+      });
+      hit.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        onPick(b, b, e.shiftKey);
       });
       root.append(hit);
     });
-    root.addEventListener('mouseleave', function () {
-      highlight.setAttribute('width', 0);
-      tip?.remove();
-      tip = null;
-    });
+    root.addEventListener('mouseleave', hide);
     el.append(root);
   }
 
@@ -555,11 +648,11 @@
   }
 
   /* Scroll the list to the sessions recorded at a given place, and mark them. */
-  function focusPlace(id) {
+  function focusPlaces(ids) {
     const wrap = document.querySelector('.table-wrap');
     if (!wrap) return;
     wrap.querySelectorAll('tr.active').forEach((r) => r.classList.remove('active'));
-    const rows = wrap.querySelectorAll(`tr[data-place="${id}"]`);
+    const rows = wrap.querySelectorAll(ids.map((id) => `tr[data-place="${id}"]`).join(','));
     if (!rows.length) return;
     rows.forEach((r) => r.classList.add('active'));
     // Measure against the scroll container so this works wherever it sits.
@@ -596,7 +689,8 @@
   }
 
   document.addEventListener('alpine:init', function () {
-    Alpine.data('explorer', function (dataUrl, iconsUrl) {
+    // urls: { data, icons, sync }; csrf: the token for the sync POST.
+    Alpine.data('explorer', function (urls, csrf) {
       // Deliberately outside Alpine's reactive state: wrapping ~1000 rows or
       // Leaflet's objects in proxies would only slow them down (or break them).
       // Rows are also frozen, which keeps Alpine from proxying them later.
@@ -610,10 +704,13 @@
       let series = new Map();
       let chart = null;
       let icons = new Set();
+      let revealSelection = false; // scroll the calendar to a period picked on the chart
 
       return {
         ready: false,
         error: '',
+        syncing: false,
+        sync: { message: '', failed: false },
         today: isoDay(new Date()),
         years: [],
         bounds: { duration: 0, distance: 0, ascent: 0 },
@@ -634,18 +731,9 @@
           // Synchronous part: runs before Alpine renders the children.
           this.filters = this.defaults();
 
-          const iconsLoaded = loadIcons(iconsUrl);
+          const iconsLoaded = loadIcons(urls.icons);
           try {
-            const response = await fetch(dataUrl);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const data = await response.json();
-            places = data.places;
-            labels = data.sports;
-            all = data.sessions.map((row) => prepare(row, places, labels));
-            this.bounds = data.bounds;
-            this.today = data.today;
-            this.years = [...new Set(all.map((s) => s.year))].sort((a, b) => b - a);
-            series = sportSeries(all, labels);
+            await this.load();
             icons = await iconsLoaded;
           } catch (err) {
             this.error = `Impossible de charger les séances (${err.message}).`;
@@ -659,7 +747,7 @@
             if (!suppressMove) this.filters.bbox = this.viewport();
           });
           // Also covers the chart appearing, since it is hidden while empty.
-          new ResizeObserver(() => drawVolumeChart(this.$refs.chart, chart)).observe(this.$refs.chart);
+          new ResizeObserver(() => this.drawChart()).observe(this.$refs.chart);
 
           this.filters = this.fromUrl();
           this.ready = true;
@@ -672,13 +760,57 @@
           this.$watch('filters', () => this.refresh());
         },
 
+        async load() {
+          const response = await fetch(urls.data);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = await response.json();
+          places = data.places;
+          labels = data.sports;
+          all = data.sessions.map((row) => prepare(row, places, labels));
+          this.bounds = data.bounds;
+          this.today = data.today;
+          this.years = [...new Set(all.map((s) => s.year))].sort((a, b) => b - a);
+          series = sportSeries(all, labels);
+        },
+
+        /* The past week from Polar, then the whole dataset again, keeping the
+         * filters. What is new is told from the session ids before and after. */
+        async syncPolar() {
+          this.syncing = true;
+          this.sync = { message: '', failed: false };
+          try {
+            const response = await fetch(urls.sync, { method: 'POST', headers: { 'X-CSRFToken': csrf } });
+            if (!response.ok) {
+              const body = await response.json().catch(() => ({}));
+              throw new Error(body.message || `HTTP ${response.status}`);
+            }
+            const before = new Set(all.map((s) => s.id));
+            const bounds = this.bounds;
+            await this.load();
+            // A slider left wide open stays open if the sync raised its ceiling.
+            for (const name in RANGES) {
+              if (this.filters[name].max === bounds[name]) this.filters[name].max = this.bounds[name];
+            }
+            const added = all.filter((s) => !before.has(s.id)).length;
+            this.sync.message = added > 1 ? `${added} nouvelles séances`
+              : added ? '1 nouvelle séance' : 'Aucune nouvelle séance';
+            this.refresh();
+          } catch (err) {
+            this.sync = { message: `Échec de la synchro : ${err.message}`, failed: true };
+          } finally {
+            this.syncing = false;
+          }
+        },
+
         /* ---------- state ---------- */
         defaults() {
           const ranges = {};
           for (const name in RANGES) ranges[name] = { min: 0, max: this.bounds[name] };
           return {
             year: this.years[0] ?? Number(this.today.slice(0, 4)),
-            month: '', week: '', sports: [], bbox: '', order: '',
+            month: '', week: '', day: '', until: '', sports: [], bbox: '', order: '',
+            // The volume chart's x axis unit for a whole year and for a month.
+            yearBy: 'week',
             ...ranges,
           };
         },
@@ -690,6 +822,12 @@
           if (this.years.includes(year)) f.year = year;
           if (/^\d{4}-\d{2}$/.test(q.get('month'))) f.month = q.get('month');
           else if (parseDay(q.get('week'))) f.week = q.get('week');
+          else if (parseDay(q.get('day'))) f.day = q.get('day');
+          // Only a later month or week of the same kind stretches the range.
+          const until = q.get('until') || '';
+          if (f.month ? /^\d{4}-\d{2}$/.test(until) && until > f.month : f.week && parseDay(until) && until > f.week) {
+            f.until = until;
+          }
           f.sports = q.getAll('sport').filter((s) => s in labels);
           for (const name in RANGES) {
             const clamp = (v, fallback) => {
@@ -701,6 +839,7 @@
           }
           if (parseBbox(q.get('bbox'))) f.bbox = q.get('bbox');
           if ((q.get('order') || '').replace(/^-/, '') in SORT_KEYS) f.order = q.get('order');
+          if (q.get('year_by') === 'month') f.yearBy = 'month';
           return f;
         },
 
@@ -712,6 +851,8 @@
           const q = new URLSearchParams({ year: f.year });
           if (f.month) q.set('month', f.month);
           if (f.week) q.set('week', f.week);
+          if (f.day) q.set('day', f.day);
+          if (f.until) q.set('until', f.until);
           f.sports.forEach((s) => q.append('sport', s));
           for (const name in RANGES) {
             if (f[name].min > 0) q.set(`${name}_min`, f[name].min);
@@ -719,6 +860,7 @@
           }
           if (f.bbox) q.set('bbox', f.bbox);
           if (f.order) q.set('order', f.order);
+          if (f.yearBy !== 'week') q.set('year_by', f.yearBy);
           history.replaceState(null, '', `${location.pathname}?${q}`);
         },
 
@@ -727,7 +869,8 @@
           const sessions = [], sportPool = [], calendarPool = [];
           let hiddenWithoutGps = 0;
           // Each facet ignores its own filter: the cards every sport, the
-          // calendar the picked month/week, the GPS notice the map viewport.
+          // calendar and the chart the picked month/week, the GPS notice the
+          // map viewport.
           for (const s of all) {
             if (!c.year(s)) continue;
             const period = c.period(s), sport = c.sport(s), ranges = c.ranges(s), bbox = c.bbox(s);
@@ -738,7 +881,7 @@
           }
 
           const points = mapPoints(sessions, places);
-          chart = volumeChart(sessions, this.filters, this.today, series);
+          chart = volumeChart(calendarPool, this.filters, this.today, series);
           this.results = {
             sessions: sortRows(sessions, this.filters.order),
             cards: sportCards(sportPool, this.filters.sports, labels, series),
@@ -749,7 +892,7 @@
           };
 
           this.drawCalendar(calendarPool);
-          drawVolumeChart(this.$refs.chart, chart);
+          this.drawChart();
           this.drawMarkers(points);
           // Only refit while the map is not itself a filter, so it never
           // fights the user for control of the viewport.
@@ -758,7 +901,18 @@
         },
 
         reset() {
-          this.filters = this.defaults();
+          // The chart's units are a way of looking, not filters: they stay.
+          this.filters = { ...this.defaults(), yearBy: this.filters.yearBy };
+        },
+
+        /* ---------- volume chart ---------- */
+        drawChart() {
+          drawVolumeChart(this.$refs.chart, chart, (first, last, extend) => {
+            revealSelection = true;
+            // Shift-click stretches from the start of a selection of the same kind.
+            const anchor = extend ? this.filters[chart.unit] || last.key : first.key;
+            this.pickRange(chart.unit, anchor, last.key);
+          });
         },
 
         /* ---------- sliders ---------- */
@@ -825,39 +979,57 @@
 
         /* ---------- calendar ---------- */
         periodLabel() {
-          const { month, week, year } = this.filters;
+          const { month, week, day, until, year } = this.filters;
+          if (day) {
+            const text = parseDay(day).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+            return text[0].toUpperCase() + text.slice(1);
+          }
           if (month) {
             const [y, m] = month.split('-').map(Number);
-            return `${MONTHS[m - 1]} ${y}`;
+            if (!until) return `${MONTHS[m - 1]} ${y}`;
+            return `${MONTHS[m - 1]} – ${MONTHS[Number(until.slice(5, 7)) - 1].toLowerCase()} ${y}`;
           }
-          if (week) return `Semaine du ${parseDay(week).toLocaleDateString('fr-FR')}`;
+          if (week) {
+            const range = periodRange(this.filters);
+            const day = (iso) => parseDay(iso).toLocaleDateString('fr-FR');
+            return until ? `Du ${day(range.from)} au ${day(range.to)}` : `Semaine du ${day(week)}`;
+          }
           return `Toute l'année ${year}`;
         },
 
+        clearPeriod() {
+          for (const kind of PERIODS) this.filters[kind] = '';
+          this.filters.until = '';
+        },
+
         pickYear() {
-          // A month or week from another year would match nothing.
-          this.filters.month = this.filters.week = '';
+          this.clearPeriod(); // a month or week from another year would match nothing
         },
 
         pickPeriod(kind, value) {
-          const other = kind === 'month' ? 'week' : 'month';
-          this.filters[kind] = this.filters[kind] === value ? '' : value; // second click clears
-          this.filters[other] = '';
+          this.pickRange(kind, value, value);
         },
 
+        /* Months or weeks from `a` to `b`, in either order. Picking exactly
+         * the current selection again clears it. */
+        pickRange(kind, a, b) {
+          const [from, to] = a <= b ? [a, b] : [b, a];
+          const f = this.filters;
+          const same = f[kind] === from && (f.until || from) === to;
+          for (const other of PERIODS) if (other !== kind) f[other] = '';
+          f[kind] = same ? '' : from;
+          f.until = same || from === to ? '' : to;
+        },
+
+        // Month names and week numbers are buttons, so the keyboard reaches
+        // them; day cells are for the mouse.
         calendarClick(e) {
           const name = e.target.closest('.cal-month-name');
           if (name) return this.pickPeriod('month', name.parentElement.dataset.month);
-          const week = e.target.closest('.cal-week');
-          if (week) this.pickPeriod('week', week.dataset.week);
-        },
-
-        calendarKey(e) {
-          const week = e.target.closest('.cal-week');
-          if (week && (e.key === 'Enter' || e.key === ' ')) {
-            e.preventDefault();
-            this.pickPeriod('week', week.dataset.week);
-          }
+          const number = e.target.closest('.cal-weeknum');
+          if (number) return this.pickPeriod('week', number.parentElement.dataset.week);
+          const day = e.target.closest('.cal-day:not(.cal-other-year)');
+          if (day) this.pickPeriod('day', day.dataset.date);
         },
 
         drawCalendar(rows) {
@@ -872,9 +1044,16 @@
           const scroll = cal.scrollTop;
           calendarYear = this.filters.year;
           buildCalendar(cal, { year: this.filters.year, today: this.today, days, icons });
-          paintSelection(cal, this.filters.month, this.filters.week);
-          if (sameYear) cal.scrollTop = scroll;
-          else scrollCalendarToDefault(cal);
+          paintSelection(cal, this.filters);
+          if (!sameYear) {
+            scrollCalendarToDefault(cal);
+          } else {
+            // Rebuilding the calendar resets its scroll: restore it first, so
+            // the animation to a period picked on the chart starts from there.
+            cal.scrollTop = scroll;
+            if (revealSelection && PERIODS.some((kind) => this.filters[kind])) scrollCalendarToDefault(cal, true);
+          }
+          revealSelection = false;
         },
 
         /* ---------- map ---------- */
@@ -910,7 +1089,7 @@
               color: '#2f6fed', weight: 2, fillColor: '#2f6fed', fillOpacity: 0.35,
             })
               .bindPopup(popup)
-              .on('click', () => focusPlace(p.id))
+              .on('click', () => focusPlaces(p.ids))
               .addTo(markers);
           });
         },

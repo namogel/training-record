@@ -80,6 +80,20 @@ def _credentials() -> tuple[str, str]:
     return client_id, client_secret
 
 
+def _json(response: requests.Response, what: str) -> Any:
+    """The response's JSON body. During maintenance Polar answers with an HTML
+    page and a 200 status, which would otherwise surface as a JSON syntax error."""
+    try:
+        return response.json()
+    except ValueError:
+        if "maintenance" in response.text.lower():
+            raise AccessLinkError(f"Polar is down for maintenance ({what}), try again later") from None
+        raise AccessLinkError(
+            f"{what}: expected JSON, got {response.headers.get('content-type')} "
+            f"{response.text[:200]!r}"
+        ) from None
+
+
 def _token_request(
     client_id: str, client_secret: str, data: dict[str, str], token_url: str = TOKEN_URL
 ) -> dict[str, Any]:
@@ -94,7 +108,7 @@ def _token_request(
         raise AccessLinkError(
             f"token request failed: HTTP {response.status_code} {response.text[:300]}"
         )
-    token = response.json()
+    token = _json(response, "token request")
     token["expires_at"] = time.time() + float(token.get("expires_in", 0))
     return token
 
@@ -219,7 +233,7 @@ class AccessLinkClient:
             raise AccessLinkError(
                 f"GET {path} failed: HTTP {response.status_code} {response.text[:300]}"
             )
-        return response.json()
+        return _json(response, f"GET {path}")
 
     def training_sessions(self, start: dt.date, end: dt.date) -> list[dict[str, Any]]:
         """Sessions from `start` (inclusive) to `end` (exclusive), in 90-day requests."""
