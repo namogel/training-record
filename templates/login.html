@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connexion · Journal d'entraînement</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="login-page">
+<main class="login">
+  <h1>Journal d'entraînement</h1>
+  <!-- No action: posts back to this URL, keeping ?next. -->
+  <form method="post">
+    {% if error %}<p class="login-error" role="alert">{{ error }}</p>{% endif %}
+    <label>Identifiant
+      <input name="username" value="{{ username }}" autocomplete="username" autocapitalize="none"
+             spellcheck="false" required {% if not username %}autofocus{% endif %}>
+    </label>
+    <label>Mot de passe
+      <input name="password" type="password" autocomplete="current-password" required
+             {% if username %}autofocus{% endif %}>
+    </label>
+    <button type="submit">Se connecter</button>
+  </form>
+</main>
+</body>
+</html>

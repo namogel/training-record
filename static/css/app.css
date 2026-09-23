@@ -151,7 +151,7 @@ main { padding: 0 1.5rem 2rem; }
   padding: 0.9rem 1.5rem;
 }
 .app-header h1 { margin: 0; font-size: 1.15rem; font-weight: 650; }
-.sync { display: flex; align-items: center; gap: 0.75rem; }
+.sync { display: flex; align-items: center; gap: 0.75rem; margin-left: auto; }
 .sync-status { font-size: 0.82rem; color: var(--muted); }
 .sync-status.failed { color: #b42318; }
 .sync button {
@@ -166,6 +166,57 @@ main { padding: 0 1.5rem 2rem; }
 }
 .sync button:hover { background: #245bd0; }
 .sync button:disabled { opacity: 0.6; cursor: progress; }
+.logout {
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+}
+.logout:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ---- login ---- */
+.login-page { display: grid; min-height: 100vh; place-items: center; }
+.login {
+  width: min(22rem, 100% - 2rem);
+  padding: 1.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.login h1 { margin: 0 0 1.25rem; font-size: 1.15rem; font-weight: 650; }
+.login form { display: grid; gap: 0.9rem; }
+.login label { display: grid; gap: 0.3rem; font-size: 0.85rem; color: var(--muted); }
+.login input {
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  color: var(--ink);
+}
+.login input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.login button {
+  margin-top: 0.3rem;
+  padding: 0.5rem;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+}
+.login button:hover { background: #245bd0; }
+.login-error {
+  margin: 0;
+  padding: 0.5rem 0.7rem;
+  border-radius: 6px;
+  background: #fef3f2;
+  font-size: 0.85rem;
+  color: #b42318;
+}
 
 /* ---- filters ---- */
 .filters {

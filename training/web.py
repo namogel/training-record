@@ -1,4 +1,4 @@
-"""The session explorer: one static page and the JSON it loads.
+"""The session explorer: one static page and the JSON it loads, behind a login.
 
     python -m training.web                            # http://localhost:8000
     flask --app training.web run --port 8000 --debug  # with reloading
@@ -9,11 +9,14 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import math
+import os
+from urllib.parse import urlencode
 
-from flask import Flask, request
+from flask import Flask, redirect, render_template, request, session
 
 from polar.accesslink import AccessLinkError
 
+from . import auth
 from .db import PROJECT_ROOT, connect
 from .models import TrainingSession, sessions, sport_label
 from .sync import sync
@@ -22,9 +25,91 @@ logger = logging.getLogger(__name__)
 
 SYNC_DAYS = 7  # how far back the page's sync button looks
 
-app = Flask(__name__, static_folder=PROJECT_ROOT / "static")
+app = Flask(
+    __name__, static_folder=PROJECT_ROOT / "static", template_folder=PROJECT_ROOT / "templates"
+)
 app.json.ensure_ascii = False
 app.json.sort_keys = False
+
+# Signs the session cookie, which holds who is logged in.
+app.secret_key = os.environ.get("TRAINING_SECRET_KEY")
+if not app.secret_key:
+    raise RuntimeError(
+        "TRAINING_SECRET_KEY is not set: add one to .env, e.g. from"
+        " `python -c 'import secrets; print(secrets.token_hex(32))'`"
+    )
+app.config.update(
+    SESSION_COOKIE_SAMESITE="Lax",
+    # Only over HTTPS: set when the app is served behind TLS.
+    SESSION_COOKIE_SECURE=os.environ.get("TRAINING_SECURE_COOKIE") == "1",
+    PERMANENT_SESSION_LIFETIME=dt.timedelta(days=30),
+)
+
+PUBLIC_ENDPOINTS = {"login", "static"}
+
+
+@app.before_request
+def check_request():
+    # In place of CSRF tokens: browsers mark a post from another site's page.
+    if request.method == "POST" and request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+        return {"message": "cross-site request refused"}, 403
+    if request.endpoint in PUBLIC_ENDPOINTS or request.endpoint is None:  # None: a 404
+        return None
+    if _session_user():
+        return None
+    session.clear()
+    if request.path.startswith("/api/"):
+        return {"message": "login required"}, 401
+    # Back to the same view, filters included, once logged in.
+    target = request.full_path.rstrip("?")
+    return redirect("/login" if target == "/" else f"/login?{urlencode({'next': target})}")
+
+
+def _session_user() -> auth.User | None:
+    user_id = session.get("user_id")
+    if user_id is None:
+        return None
+    with connect() as conn:
+        user = auth.get_user(conn, id=user_id)
+    return user if user and session.get("token") == user.session_token else None
+
+
+def _next_url() -> str:
+    """Where to go after logging in: only a path on this site, never another host."""
+    target = request.args.get("next", "")
+    return target if target.startswith("/") and not target.startswith("//") and "\\" not in target else "/"
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "GET":
+        return render_template("login.html", username="", error=None)
+    username = request.form.get("username", "")
+    try:
+        with connect() as conn:
+            user = auth.authenticate(conn, username, request.form.get("password", ""), request.remote_addr or "")
+    except auth.Throttled as exc:
+        minutes = -(-exc.retry_after // 60)
+        error = f"Trop de tentatives. Réessayez dans {minutes} min."
+        return (
+            render_template("login.html", username=username, error=error),
+            429,
+            {"Retry-After": str(exc.retry_after)},
+        )
+    if user is None:
+        error = "Identifiant ou mot de passe incorrect."
+        return render_template("login.html", username=username, error=error), 401
+    session.clear()  # nothing from before the login carries over
+    session.permanent = True
+    session["user_id"] = user.id
+    session["token"] = user.session_token
+    return redirect(_next_url())
+
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect("/login")
 
 
 def _round_up(value: float, step: int) -> int:
@@ -113,9 +198,6 @@ def sync_polar():
     Runs in the request, which takes a few seconds for a week of sessions. The
     page then reloads session_data and works out what is new itself.
     """
-    # In place of a CSRF token: browsers mark a post from another site's page.
-    if request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
-        return {"message": "cross-site request refused"}, 403
     since = dt.date.today() - dt.timedelta(days=SYNC_DAYS)
     try:
         with connect() as conn:

@@ -1,6 +1,6 @@
 """The Postgres connection.
 
-    python -m training.db init    # create the tables in a new, empty database
+    python -m training.db init    # create the tables, or add the missing ones
 """
 
 from __future__ import annotations

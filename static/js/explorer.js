@@ -224,6 +224,13 @@
   const PERIODS = ['month', 'week', 'day'];
   const MAX_MARKS = 3;
 
+  /* The session ended (logged out elsewhere, password changed): log in again,
+   * then come back to this very view. */
+  function toLogin() {
+    location.href = `/login?${new URLSearchParams({ next: location.pathname + location.search })}`;
+    return new Promise(() => {}); // never settles: nothing more to do on this page
+  }
+
   function node(tag, className, text) {
     const el = document.createElement(tag);
     if (className) el.className = className;
@@ -778,6 +785,7 @@
 
         async load() {
           const response = await fetch(urls.data);
+          if (response.status === 401) return toLogin();
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
           places = data.places;
@@ -796,6 +804,7 @@
           this.sync = { message: '', failed: false };
           try {
             const response = await fetch(urls.sync, { method: 'POST' });
+            if (response.status === 401) return toLogin();
             if (!response.ok) {
               const body = await response.json().catch(() => ({}));
               throw new Error(body.message || `HTTP ${response.status}`);
