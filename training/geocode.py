@@ -13,7 +13,8 @@ from __future__ import annotations
 import logging
 import time
 
-import psycopg
+import sqlite3
+
 import requests
 
 from .models import Place, add_place, place_at
@@ -99,7 +100,7 @@ def _lookup_nominatim(latitude: float, longitude: float) -> dict | None:
     }
 
 
-def resolve_place(conn: psycopg.Connection, latitude: float, longitude: float) -> Place | None:
+def resolve_place(conn: sqlite3.Connection, latitude: float, longitude: float) -> Place | None:
     """Place for these coordinates, from cache when possible. None if lookup fails."""
     lat, lon = Place.round_coords(latitude, longitude)
     existing = place_at(conn, lat, lon)

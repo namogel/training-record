@@ -4,7 +4,7 @@
     python -m training.sync --all        # full history, e.g. the first run
     python -m training.sync --dry-run    # report what would change, write nothing
 
-Needs a token from `python -m polar.accesslink authorize`.
+Needs a token from `python -m training.polar_token authorize`.
 
 Speed: the API's session list carries none. A single-sport session gets Polar's
 own figures from the per-day `statistics` feature (they exclude pauses, which
@@ -16,11 +16,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import sqlite3
 import sys
 from collections.abc import Callable
 from typing import Any
-
-import psycopg
 
 from polar.accesslink import (
     AccessLinkClient,
@@ -30,6 +29,7 @@ from polar.accesslink import (
     sports_catalog,
 )
 from training.db import connect
+from training.polar_token import DbTokenStore
 from training.importing import START_TOLERANCE, attach_place, find_by_start, model_values
 from training.models import TrainingSession, save_session, sessions
 
@@ -39,7 +39,7 @@ SPEED_STAT = "STATISTICS_TYPE_SPEED"
 
 
 def sync(
-    conn: psycopg.Connection,
+    conn: sqlite3.Connection,
     since: dt.date | None = None,
     *,
     dry_run: bool = False,
@@ -55,10 +55,10 @@ def sync(
 
 
 class PolarSync:
-    def __init__(self, conn: psycopg.Connection, report: Callable[[str], Any]) -> None:
+    def __init__(self, conn: sqlite3.Connection, report: Callable[[str], Any]) -> None:
         self.conn = conn
         self.report = report
-        self._client = AccessLinkClient()
+        self._client = AccessLinkClient(DbTokenStore())
         self._stats_by_day: dict[dt.date, dict[str, dict[str, Any]]] = {}
 
     def run(self, since: dt.date | None, *, dry_run: bool, geocode: bool) -> str:
@@ -88,13 +88,15 @@ class PolarSync:
 
     def _default_since(self) -> dt.date:
         latest = self.conn.execute("SELECT max(local_date) FROM training_trainingsession").fetchone()[0]
-        return latest - dt.timedelta(days=DEFAULT_OVERLAP_DAYS) if latest else EARLIEST
+        if not latest:  # an aggregate: SQLite returns the stored text
+            return EARLIEST
+        return dt.date.fromisoformat(latest) - dt.timedelta(days=DEFAULT_OVERLAP_DAYS)
 
     def _sync_one(self, payload, catalog, dry_run):
         fields = parse_session(payload, catalog)
         multisport = len(payload.get("exercises") or []) > 1
 
-        found = sessions(self.conn, "accesslink_id = %s", (fields["accesslink_id"],))
+        found = sessions(self.conn, "accesslink_id = ?", (fields["accesslink_id"],))
         session = found[0] if found else None
         linked_now = False
         if session is None:

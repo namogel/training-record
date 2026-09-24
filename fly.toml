@@ -1,0 +1,30 @@
+# Fly.io: one small machine in Paris, the SQLite database on a volume.
+# `app` must be unique across Fly.io: change it if the name is taken.
+app = "training-stats"
+primary_region = "cdg"
+
+[env]
+  TRAINING_DB_PATH = "/data/training.sqlite3"
+  # Fly's proxy puts the visitor's address here; the login throttle counts by it.
+  TRAINING_CLIENT_IP_HEADER = "Fly-Client-IP"
+  TRAINING_SECURE_COOKIE = "1"
+  TZ = "Europe/Paris"
+
+# The database lives here and survives deploys and restarts. A volume belongs
+# to one machine, so the app runs on exactly one.
+[mounts]
+  source = "training_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Stopped when idle, started again by the next request (a second or two).
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[vm]]
+  size = "shared-cpu-1x"
+  # Each login hashes with 64 MiB (Argon2id): 256 MB would be tight with two workers.
+  memory = "512mb"

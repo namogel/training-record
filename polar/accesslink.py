@@ -8,7 +8,8 @@ below, then put POLAR_CLIENT_ID and POLAR_CLIENT_SECRET in .env.
 
 Access tokens last 12 hours; the refresh token renews them, so after `authorize`
 the stored token keeps working without a browser. Tokens rotate on refresh,
-which is why they live in their own file rather than in .env.
+which is why they live in their own file rather than in .env. The training app
+keeps its token in its database instead: see training/polar_token.py.
 """
 
 from __future__ import annotations
@@ -67,6 +68,9 @@ class TokenStore:
     def save(self, token: dict[str, Any]) -> None:
         self.path.write_text(json.dumps(token, indent=2), encoding="utf-8")
         self.path.chmod(0o600)
+
+    def __str__(self) -> str:
+        return str(self.path)
 
 
 def _credentials() -> tuple[str, str]:
@@ -196,7 +200,7 @@ class AccessLinkClient:
         token = self.store.load()
         if not token:
             raise AccessLinkError(
-                f"no token at {self.store.path} -- run `python -m polar.accesslink authorize`"
+                f"no token in {self.store} -- run `python -m training.polar_token authorize`"
             )
         self._token = token
         self._session = requests.Session()
@@ -332,7 +336,8 @@ def _extract_sessions(payload: Any) -> list[dict[str, Any]]:
     raise AccessLinkError(f"unexpected list response shape: {str(payload)[:300]}")
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, store: TokenStore | None = None) -> int:
+    """The CLI; `store` replaces the token file (training.polar_token uses the database)."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -346,13 +351,13 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)-7s %(message)s")
     load_dotenv(PROJECT_ROOT / ".env")
     redirect_uri = os.environ.get("POLAR_REDIRECT_URI", DEFAULT_REDIRECT_URI)
-    store = TokenStore()
+    store = store or TokenStore()
 
     try:
         if args.command == "authorize":
             token = authorize(store, redirect_uri, open_browser=not args.no_browser)
             print(
-                f"Token saved to {store.path} "
+                f"Token saved to {store} "
                 f"(expires in {int(token.get('expires_in', 0)) // 3600} h, "
                 f"refresh token: {'yes' if token.get('refresh_token') else 'NO'})."
             )

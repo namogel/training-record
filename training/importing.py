@@ -9,7 +9,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-import psycopg
+import sqlite3
 
 from .geocode import resolve_place
 from .models import TrainingSession, save_session, sessions
@@ -48,18 +48,18 @@ def model_values(fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def find_by_start(
-    conn: psycopg.Connection, started_at: dt.datetime, *, unlinked: bool = False
+    conn: sqlite3.Connection, started_at: dt.datetime, *, unlinked: bool = False
 ) -> TrainingSession | None:
     """The session starting at this instant; with `unlinked`, only among rows
     not yet linked to an AccessLink session."""
-    where = "started_at BETWEEN %s AND %s"
+    where = "started_at BETWEEN ? AND ?"
     if unlinked:
         where += " AND accesslink_id IS NULL"
     found = sessions(conn, where, (started_at - START_TOLERANCE, started_at + START_TOLERANCE))
     return min(found, key=lambda s: s.id, default=None)
 
 
-def attach_place(conn: psycopg.Connection, session: TrainingSession, *, force: bool = False) -> bool:
+def attach_place(conn: sqlite3.Connection, session: TrainingSession, *, force: bool = False) -> bool:
     """Reverse-geocode the start point if needed. True when a place was set."""
     if not session.has_location or (session.place_id and not force):
         return False

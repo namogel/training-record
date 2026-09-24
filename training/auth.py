@@ -21,13 +21,15 @@ from __future__ import annotations
 import datetime as dt
 import getpass
 import hashlib
+import math
+import sqlite3
 import sys
 from dataclasses import dataclass
 
-import psycopg
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from psycopg.rows import class_row
+
+from .db import now, transaction
 
 WINDOW = dt.timedelta(minutes=15)
 MAX_FAILURES_PER_IP = 10
@@ -67,10 +69,10 @@ def normalize(username: str) -> str:
     return username.strip().lower()[:MAX_USERNAME_LENGTH]
 
 
-def get_user(conn: psycopg.Connection, *, id: int | None = None, username: str | None = None) -> User | None:
+def get_user(conn: sqlite3.Connection, *, id: int | None = None, username: str | None = None) -> User | None:
     column, value = ("id", id) if id is not None else ("username", normalize(username or ""))
-    with conn.cursor(row_factory=class_row(User)) as cur:
-        return cur.execute(f"SELECT * FROM app_user WHERE {column} = %s", (value,)).fetchone()
+    row = conn.execute(f"SELECT * FROM app_user WHERE {column} = ?", (value,)).fetchone()
+    return User(**row) if row else None
 
 
 def _verify(password_hash: str, password: str) -> bool:
@@ -80,7 +82,7 @@ def _verify(password_hash: str, password: str) -> bool:
         return False
 
 
-def authenticate(conn: psycopg.Connection, username: str, password: str, ip: str) -> User | None:
+def authenticate(conn: sqlite3.Connection, username: str, password: str, ip: str) -> User | None:
     """The user these credentials belong to, or None. Raises Throttled."""
     username = normalize(username)
     attempt = _record_attempt(conn, username, ip)
@@ -88,53 +90,54 @@ def authenticate(conn: psycopg.Connection, username: str, password: str, ip: str
     ok = _verify(user.password_hash if user else _DUMMY_HASH, password) and user is not None
     if not ok:
         return None
-    conn.execute("UPDATE login_attempt SET succeeded = true WHERE id = %s", (attempt,))
+    conn.execute("UPDATE login_attempt SET succeeded = 1 WHERE id = ?", (attempt,))
     if hasher.check_needs_rehash(user.password_hash):
         user.password_hash = hasher.hash(password)
-        conn.execute("UPDATE app_user SET password_hash = %s WHERE id = %s", (user.password_hash, user.id))
+        conn.execute("UPDATE app_user SET password_hash = ? WHERE id = ?", (user.password_hash, user.id))
     return user
 
 
-def _record_attempt(conn: psycopg.Connection, username: str, ip: str) -> int:
+def _record_attempt(conn: sqlite3.Connection, username: str, ip: str) -> int:
     """Check the throttle, then log the attempt as a failure until it succeeds.
 
     Logged before the password is checked, so attempts in flight count
-    against the limits. The advisory locks make check-and-insert atomic per
-    IP and per username, so a burst of parallel requests cannot all slip in
-    under the limit. Always taken in the same order, so they cannot deadlock.
+    against the limits. The check and the insert share one write
+    transaction, which SQLite runs one at a time, so a burst of parallel
+    requests cannot all slip in under the limit.
     """
-    with conn.transaction():
-        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"login-ip:{ip}",))
-        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"login-user:{username}",))
-        waits = [
-            _wait(conn, "ip", ip, MAX_FAILURES_PER_IP),
-            _wait(conn, "username", username, MAX_FAILURES_PER_USER),
-        ]
-        if max(waits) > 0:
-            raise Throttled(max(waits))
-        conn.execute("DELETE FROM login_attempt WHERE attempted_at < now() - %s", (HISTORY,))
+    with transaction(conn):
+        moment = now()
+        wait = max(
+            _wait(conn, moment, "ip", ip, MAX_FAILURES_PER_IP),
+            _wait(conn, moment, "username", username, MAX_FAILURES_PER_USER),
+        )
+        if wait > 0:
+            raise Throttled(wait)
+        conn.execute("DELETE FROM login_attempt WHERE attempted_at < ?", (moment - HISTORY,))
         return conn.execute(
-            "INSERT INTO login_attempt (username, ip) VALUES (%s, %s) RETURNING id", (username, ip)
-        ).fetchone()[0]
+            "INSERT INTO login_attempt (username, ip, attempted_at) VALUES (?, ?, ?)",
+            (username, ip, moment),
+        ).lastrowid
 
 
-def _wait(conn: psycopg.Connection, column: str, value: str, limit: int) -> int:
+def _wait(conn: sqlite3.Connection, moment: dt.datetime, column: str, value: str, limit: int) -> int:
     """Seconds until fewer than `limit` failures remain within the window.
 
     That is when the limit-th most recent failure leaves the window; 0 when
     there are fewer than `limit` failures to begin with.
     """
     row = conn.execute(
-        f"""SELECT ceil(extract(epoch FROM attempted_at + %(window)s - now()))::int
-            FROM login_attempt
-            WHERE {column} = %(value)s AND NOT succeeded AND attempted_at > now() - %(window)s
-            ORDER BY attempted_at DESC OFFSET %(skip)s LIMIT 1""",
-        {"window": WINDOW, "value": value, "skip": limit - 1},
+        f"""SELECT attempted_at FROM login_attempt
+            WHERE {column} = ? AND NOT succeeded AND attempted_at > ?
+            ORDER BY attempted_at DESC LIMIT 1 OFFSET ?""",
+        (value, moment - WINDOW, limit - 1),
     ).fetchone()
-    return max(row[0], 1) if row else 0
+    if row is None:
+        return 0
+    return max(math.ceil((row["attempted_at"] + WINDOW - moment).total_seconds()), 1)
 
 
-def set_password(conn: psycopg.Connection, username: str, password: str, *, create: bool) -> None:
+def set_password(conn: sqlite3.Connection, username: str, password: str, *, create: bool) -> None:
     if len(password) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"the password needs at least {MIN_PASSWORD_LENGTH} characters")
     username = normalize(username)
@@ -143,10 +146,11 @@ def set_password(conn: psycopg.Connection, username: str, password: str, *, crea
     password_hash = hasher.hash(password)
     if create:
         conn.execute(
-            "INSERT INTO app_user (username, password_hash) VALUES (%s, %s)", (username, password_hash)
+            "INSERT INTO app_user (username, password_hash, created_at) VALUES (?, ?, ?)",
+            (username, password_hash, now()),
         )
     elif conn.execute(
-        "UPDATE app_user SET password_hash = %s WHERE username = %s", (password_hash, username)
+        "UPDATE app_user SET password_hash = ? WHERE username = ?", (password_hash, username)
     ).rowcount == 0:
         raise ValueError(f"no user named {username!r}")
 
@@ -164,8 +168,10 @@ def main(argv: list[str] | None = None) -> None:
     with connect() as conn:
         try:
             set_password(conn, username, password, create=command == "add-user")
-        except (ValueError, psycopg.errors.UniqueViolation) as exc:
+        except ValueError as exc:
             sys.exit(f"error: {exc}")
+        except sqlite3.IntegrityError:
+            sys.exit(f"error: there is already a user named {normalize(username)!r}")
     print(f"{'created' if command == 'add-user' else 'updated'} {normalize(username)}")
 
 

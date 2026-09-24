@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import sqlite3
 from dataclasses import dataclass, fields
 
-import psycopg
-from psycopg import sql
-from psycopg.rows import class_row
+from .db import now
 
 # Cache granularity for reverse geocoding. 3 decimals is ~110 m, so repeated
 # starts from the same trailhead or front door collapse onto one lookup.
@@ -164,67 +163,57 @@ class TrainingSession:
 
 # --- Queries ---
 
-# Columns the code writes; the database fills id, created_at and updated_at.
-_SESSION_COLUMNS = tuple(
-    f.name for f in fields(TrainingSession) if f.name not in ("id", "created_at", "updated_at")
-)
-_PLACE_COLUMNS = tuple(f.name for f in fields(Place) if f.name not in ("id", "created_at"))
+# Columns the code writes; SQLite assigns the ids.
+_SESSION_COLUMNS = tuple(f.name for f in fields(TrainingSession) if f.name != "id")
+_PLACE_COLUMNS = tuple(f.name for f in fields(Place) if f.name != "id")
 
 
-def _assignments(names) -> sql.Composable:
-    return sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(n)) for n in names)
+def _insert(table: str, columns: tuple[str, ...], extra: str = "") -> str:
+    # Column names come from the dataclasses above, never from input.
+    return f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))}) {extra}"
 
 
-def sessions(conn: psycopg.Connection, where: str = "TRUE", params=()) -> list[TrainingSession]:
+def sessions(conn: sqlite3.Connection, where: str = "TRUE", params=()) -> list[TrainingSession]:
     """Sessions matching a SQL condition, newest first."""
     query = f"SELECT * FROM training_trainingsession WHERE {where} ORDER BY started_at DESC, id"
-    with conn.cursor(row_factory=class_row(TrainingSession)) as cur:
-        return cur.execute(query, params).fetchall()
+    return [TrainingSession(**row) for row in conn.execute(query, params)]
 
 
 def save_session(
-    conn: psycopg.Connection, session: TrainingSession, only: list[str] | None = None
+    conn: sqlite3.Connection, session: TrainingSession, only: list[str] | None = None
 ) -> None:
     """Insert a new session, or write the `only` fields (default all) of an existing one.
 
     local_date is always written, derived from the start and its offset.
     """
     session.local_date = session.started_local.date()
+    session.updated_at = now()
     if session.id is None:
-        query = sql.SQL(
-            "INSERT INTO training_trainingsession ({}, created_at, updated_at) "
-            "VALUES ({}, now(), now()) RETURNING id"
-        ).format(
-            sql.SQL(", ").join(map(sql.Identifier, _SESSION_COLUMNS)),
-            sql.SQL(", ").join(sql.Placeholder() * len(_SESSION_COLUMNS)),
-        )
+        session.created_at = session.updated_at
         values = [getattr(session, n) for n in _SESSION_COLUMNS]
-        session.id = conn.execute(query, values).fetchone()[0]
+        session.id = conn.execute(_insert("training_trainingsession", _SESSION_COLUMNS), values).lastrowid
         return
-    names = [*dict.fromkeys([*(only or _SESSION_COLUMNS), "local_date"])]
-    query = sql.SQL(
-        "UPDATE training_trainingsession SET {}, updated_at = now() WHERE id = %s"
-    ).format(_assignments(names))
-    conn.execute(query, [*(getattr(session, n) for n in names), session.id])
-
-
-def place_at(conn: psycopg.Connection, latitude: float, longitude: float) -> Place | None:
-    """The cached place for already rounded coordinates."""
-    with conn.cursor(row_factory=class_row(Place)) as cur:
-        return cur.execute(
-            "SELECT * FROM training_place WHERE latitude = %s AND longitude = %s",
-            (latitude, longitude),
-        ).fetchone()
-
-
-def add_place(conn: psycopg.Connection, place: Place) -> Place:
-    """Store a place, or return the one already cached at its coordinates."""
-    query = sql.SQL(
-        "INSERT INTO training_place ({}, created_at) VALUES ({}, now()) "
-        "ON CONFLICT (latitude, longitude) DO NOTHING"
-    ).format(
-        sql.SQL(", ").join(map(sql.Identifier, _PLACE_COLUMNS)),
-        sql.SQL(", ").join(sql.Placeholder() * len(_PLACE_COLUMNS)),
+    names = [*dict.fromkeys([*(only or _SESSION_COLUMNS), "local_date", "updated_at"])]
+    assignments = ", ".join(f"{n} = ?" for n in names)
+    conn.execute(
+        f"UPDATE training_trainingsession SET {assignments} WHERE id = ?",
+        [*(getattr(session, n) for n in names), session.id],
     )
-    conn.execute(query, [getattr(place, n) for n in _PLACE_COLUMNS])
+
+
+def place_at(conn: sqlite3.Connection, latitude: float, longitude: float) -> Place | None:
+    """The cached place for already rounded coordinates."""
+    row = conn.execute(
+        "SELECT * FROM training_place WHERE latitude = ? AND longitude = ?", (latitude, longitude)
+    ).fetchone()
+    return Place(**row) if row else None
+
+
+def add_place(conn: sqlite3.Connection, place: Place) -> Place:
+    """Store a place, or return the one already cached at its coordinates."""
+    place.created_at = now()
+    conn.execute(
+        _insert("training_place", _PLACE_COLUMNS, "ON CONFLICT (latitude, longitude) DO NOTHING"),
+        [getattr(place, n) for n in _PLACE_COLUMNS],
+    )
     return place_at(conn, place.latitude, place.longitude)

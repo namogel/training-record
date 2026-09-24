@@ -21,6 +21,8 @@ from .db import PROJECT_ROOT, connect
 from .models import TrainingSession, sessions, sport_label
 from .sync import sync
 
+# Here rather than under __main__, so the sync's progress also shows in gunicorn's logs.
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
 SYNC_DAYS = 7  # how far back the page's sync button looks
@@ -46,6 +48,17 @@ app.config.update(
 )
 
 PUBLIC_ENDPOINTS = {"login", "static"}
+
+# Behind a proxy (Fly.io's), every request comes from the proxy: the client's
+# address is in a header the proxy sets. Only read when configured, since
+# without that proxy anyone could send the header and pick their own IP.
+CLIENT_IP_HEADER = os.environ.get("TRAINING_CLIENT_IP_HEADER")
+
+
+def _client_ip() -> str:
+    if CLIENT_IP_HEADER:
+        return request.headers.get(CLIENT_IP_HEADER, "")
+    return request.remote_addr or ""
 
 
 @app.before_request
@@ -87,7 +100,7 @@ def login():
     username = request.form.get("username", "")
     try:
         with connect() as conn:
-            user = auth.authenticate(conn, username, request.form.get("password", ""), request.remote_addr or "")
+            user = auth.authenticate(conn, username, request.form.get("password", ""), _client_ip())
     except auth.Throttled as exc:
         minutes = -(-exc.retry_after // 60)
         error = f"Trop de tentatives. Réessayez dans {minutes} min."
@@ -118,11 +131,11 @@ def _round_up(value: float, step: int) -> int:
 
 def slider_bounds(conn) -> dict[str, int]:
     """Upper ends of the range sliders, from the whole dataset so they stay put."""
-    duration, distance, ascent = conn.execute(
+    seconds, distance, ascent = conn.execute(
         "SELECT max(duration), max(distance_m), max(ascent_m) FROM training_trainingsession"
     ).fetchone()
     return {
-        "duration": _round_up(duration.total_seconds() / 60 if duration else 0, 30),
+        "duration": _round_up((seconds or 0) / 60, 30),
         "distance": _round_up((distance or 0) / 1000, 10),
         "ascent": _round_up(ascent or 0, 100),
     }
@@ -212,5 +225,4 @@ def sync_polar():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
     app.run(port=8000)

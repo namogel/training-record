@@ -1,0 +1,10 @@
+.git
+.env
+.polar_token*.json
+data/
+**/__pycache__
+*.sqlite3*
+.venv/
+.idea/
+.vscode/
+.claude/
