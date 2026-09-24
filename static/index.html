@@ -28,20 +28,21 @@
   <section class="filters">
     <div class="filter-body">
       <div class="cal-col">
-        <div class="field">
-          <label class="label" for="year">Année</label>
-          <select id="year" x-model.number="filters.year" @change="pickYear()">
-            <template x-for="y in years" :key="y">
-              <option :value="y" :selected="y === filters.year" x-text="y"></option>
-            </template>
-          </select>
+        <!-- The year in view is active; a filled button is also the year filter. -->
+        <div class="year-bar" x-ref="yearBar" role="group" aria-label="Années">
+          <template x-for="y in visibleYears()" :key="y">
+            <button type="button" x-text="y" :class="{ active: y === viewYear, filtered: y === filters.year }"
+                    :aria-pressed="String(y === filters.year)"
+                    :title="y === filters.year ? `Retirer le filtre ${y}` : `Filtrer sur ${y}`"
+                    @click="pickYear(y)"></button>
+          </template>
         </div>
         <div class="calendar" x-ref="calendar" aria-label="Calendrier des séances"
              @click="calendarClick($event)" @mousedown="calendarDrag($event)"></div>
         <div class="cal-selection">
           <span x-text="periodLabel()"></span>
-          <button type="button" x-show="filters.month || filters.week || filters.day"
-                  @click="clearPeriod()">Toute l'année</button>
+          <button type="button" x-show="filters.year || filters.month || filters.week || filters.day"
+                  @click="clearPeriod()">Toutes les années</button>
         </div>
       </div>
 
@@ -77,11 +78,18 @@
         <div class="volume" x-show="ready && results.chart.series.length">
           <div class="volume-head">
             <span class="label" x-text="results.chart.title"></span>
+            <div class="unit-toggle" role="group" aria-label="Mesure">
+              <button type="button" :aria-pressed="String(filters.measure === 'distance')"
+                      @click="filters.measure = 'distance'">km</button>
+              <button type="button" :aria-pressed="String(filters.measure === 'duration')"
+                      @click="filters.measure = 'duration'">heures</button>
+            </div>
             <div class="unit-toggle" role="group" aria-label="Unité de temps">
-              <button type="button" :aria-pressed="String(filters.yearBy === 'month')"
-                      @click="filters.yearBy = 'month'">Mois</button>
-              <button type="button" :aria-pressed="String(filters.yearBy === 'week')"
-                      @click="filters.yearBy = 'week'">Semaines</button>
+              <template x-for="choice in unitChoices()" :key="choice.field + choice.value">
+                <button type="button" x-text="choice.label"
+                        :aria-pressed="String(filters[choice.field] === choice.value)"
+                        @click="filters[choice.field] = choice.value"></button>
+              </template>
             </div>
           </div>
           <div class="volume-chart" x-ref="chart"></div>

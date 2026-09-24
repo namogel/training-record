@@ -80,7 +80,9 @@ body {
   gap: 0.25rem 1rem;
   margin-bottom: 0.35rem;
 }
+/* The title takes the free space, so both toggles sit together on the right. */
 .volume-head .label {
+  margin-right: auto;
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -249,8 +251,24 @@ main { padding: 0 1.5rem 2rem; }
   margin-bottom: 0.35rem;
 }
 .field { min-width: 0; }
-/* The year only needs room for "2026", not the calendar's full width. */
-.cal-col .field select { width: auto; }
+/* Fixed-width year slots: the page shows as many as fit (see visibleYears). */
+.year-bar { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
+.year-bar button {
+  flex: 1 1 0;
+  min-width: 58px;
+  padding: 0.35rem 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  cursor: pointer;
+}
+.year-bar button:hover { border-color: var(--accent); color: var(--accent); }
+.year-bar button.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.year-bar button.filtered { background: var(--accent); color: #fff; }
 .field select {
   width: 100%;
   min-width: 0;
@@ -306,6 +324,20 @@ main { padding: 0 1.5rem 2rem; }
 }
 .cal-month-name:hover,
 .cal-month.selected .cal-month-name { color: var(--accent); }
+.cal-year-name {
+  display: block;
+  width: 100%;
+  padding: 0.9rem 0.55rem 0.1rem;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 700;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+.cal-year-name:hover, .cal-year.selected .cal-year-name { color: var(--accent); }
 .cal-week {
   display: grid;
   grid-template-columns: var(--cal-columns);
@@ -330,8 +362,8 @@ main { padding: 0 1.5rem 2rem; }
 .cal-month-name + .cal-week { border-top: 1px solid var(--line); }
 .cal-day + .cal-day { border-left: 1px solid var(--line); }
 .cal-week:has(.cal-weeknum:hover) { background: #f1f3f6; }
-.cal-day:not(.cal-other-year) { cursor: pointer; }
-.cal-day:not(.cal-other-year):hover { background: #f1f3f6; }
+.cal-day { cursor: pointer; }
+.cal-day:hover { background: #f1f3f6; }
 .cal-day.selected { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .cal-week.selected { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .cal-day.in-month { background: var(--accent-soft); }
