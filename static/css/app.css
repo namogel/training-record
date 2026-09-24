@@ -496,12 +496,14 @@ th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sor
 
 
 /* ---- dual range sliders ---- */
+/* The slider's values, always shown; in the accent colour while it filters. */
 .out {
   font-weight: 600;
-  color: var(--accent);
+  color: var(--ink);
   text-transform: none;
   letter-spacing: 0;
 }
+.out.active { color: var(--accent); }
 .dual { position: relative; height: 26px; }
 .dual::before,
 .dual::after {

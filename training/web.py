@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import math
 import os
 from urllib.parse import urlencode
 
@@ -125,22 +124,6 @@ def logout():
     return redirect("/login")
 
 
-def _round_up(value: float, step: int) -> int:
-    return int(math.ceil((value or 0) / step) * step) or step
-
-
-def slider_bounds(conn) -> dict[str, int]:
-    """Upper ends of the range sliders, from the whole dataset so they stay put."""
-    seconds, distance, ascent = conn.execute(
-        "SELECT max(duration), max(distance_m), max(ascent_m) FROM training_trainingsession"
-    ).fetchone()
-    return {
-        "duration": _round_up((seconds or 0) / 60, 30),
-        "distance": _round_up((distance or 0) / 1000, 10),
-        "ascent": _round_up(ascent or 0, 100),
-    }
-
-
 @app.get("/")
 def session_list():
     """The explorer page; its data comes from session_data."""
@@ -191,7 +174,6 @@ def session_data():
             " WHERE id IN (SELECT place_id FROM training_trainingsession)"
         ).fetchall()
         sports = [s for (s,) in conn.execute("SELECT DISTINCT sport FROM training_trainingsession")]
-        bounds = slider_bounds(conn)
     return {
         "sessions": [_session_row(s) for s in rows],
         "places": {
@@ -199,7 +181,6 @@ def session_data():
             for id, city, departement, lat, lon in places
         },
         "sports": {code: sport_label(code) for code in sports if code},
-        "bounds": bounds,
         "today": dt.date.today().isoformat(),
     }
 

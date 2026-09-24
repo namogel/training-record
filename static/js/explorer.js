@@ -44,6 +44,8 @@
 
   /* ---------- filters ---------- */
   // Slider fields: URL prefix, sliders' step, how a value compares with a row.
+  // A slider's filter is { min, max } in the slider's unit, null for an end
+  // left open, so it stays open when the sliders' extent changes.
   const RANGES = {
     duration: { step: 5, unit: 'min', mode: 'duration', value: (s) => s.duration, scale: 60 },
     distance: { step: 1, unit: 'km', value: (s) => s.distance, scale: 1000 },
@@ -124,8 +126,8 @@
     const sports = new Set(f.sports);
     const ranges = Object.entries(RANGES).map(([name, spec]) => ({
       value: spec.value,
-      min: f[name].min > 0 ? f[name].min * spec.scale : null,
-      max: f[name].max > 0 ? f[name].max * spec.scale : null,
+      min: f[name].min != null ? f[name].min * spec.scale : null,
+      max: f[name].max != null ? f[name].max * spec.scale : null,
     }));
     const box = parseBbox(f.bbox);
 
@@ -744,6 +746,26 @@
     });
   }
 
+  /* Each slider's extent: the smallest and largest values among `rows`,
+   * rounded out to the slider's step. */
+  function sliderBounds(rows) {
+    const bounds = {};
+    for (const [name, spec] of Object.entries(RANGES)) {
+      let low = Infinity, high = -Infinity;
+      for (const s of rows) {
+        const v = spec.value(s);
+        if (v == null) continue;
+        if (v < low) low = v;
+        if (v > high) high = v;
+      }
+      if (low > high) low = high = 0; // nothing recorded
+      const lo = Math.floor(low / spec.scale / spec.step) * spec.step;
+      const hi = Math.ceil(high / spec.scale / spec.step) * spec.step;
+      bounds[name] = { lo, hi: hi > lo ? hi : lo + spec.step };
+    }
+    return bounds;
+  }
+
   function emptyTotals() {
     return { count: 0, distance: null, ascent: null, duration: null };
   }
@@ -782,7 +804,8 @@
         // filter is on; 'all', every year, from "Toutes les années". Picking
         // a month, week or day leaves it as it is.
         chartScope: 'all',
-        bounds: { duration: 0, distance: 0, ascent: 0 },
+        // The sliders' extents, from the sessions the other filters keep.
+        bounds: sliderBounds([]),
         columns: COLUMNS,
         sliders: [
           { name: 'duration', label: 'Durée' },
@@ -851,7 +874,6 @@
           places = data.places;
           labels = data.sports;
           all = data.sessions.map((row) => prepare(row, places, labels));
-          this.bounds = data.bounds;
           this.today = data.today;
           const first = Math.min(...all.map((s) => s.year), Number(data.today.slice(0, 4)));
           this.years = Array.from({ length: Number(data.today.slice(0, 4)) - first + 1 }, (_, i) => first + i);
@@ -872,12 +894,7 @@
               throw new Error(body.message || `HTTP ${response.status}`);
             }
             const before = new Set(all.map((s) => s.id));
-            const bounds = this.bounds;
             await this.load();
-            // A slider left wide open stays open if the sync raised its ceiling.
-            for (const name in RANGES) {
-              if (this.filters[name].max === bounds[name]) this.filters[name].max = this.bounds[name];
-            }
             const added = all.filter((s) => !before.has(s.id)).length;
             this.sync.message = added > 1 ? `${added} nouvelles séances`
               : added ? '1 nouvelle séance' : 'Aucune nouvelle séance';
@@ -892,7 +909,7 @@
         /* ---------- state ---------- */
         defaults() {
           const ranges = {};
-          for (const name in RANGES) ranges[name] = { min: 0, max: this.bounds[name] };
+          for (const name in RANGES) ranges[name] = { min: null, max: null };
           return {
             year: '', month: '', week: '', day: '', until: '', sports: [], bbox: '', order: '',
             // The volume chart's x axis unit over one year and over all of
@@ -917,12 +934,10 @@
           if (kind && kind !== 'year' && valid && until > f[kind]) f.until = until;
           f.sports = q.getAll('sport').filter((s) => s in labels);
           for (const name in RANGES) {
-            const clamp = (v, fallback) => {
-              const n = Number(v);
-              return v !== null && Number.isFinite(n) ? Math.min(Math.max(n, 0), this.bounds[name]) : fallback;
-            };
-            f[name].min = clamp(q.get(`${name}_min`), 0);
-            f[name].max = clamp(q.get(`${name}_max`), this.bounds[name]);
+            // A positive number, or an open end. Zero was the old "no minimum".
+            const read = (v) => (v !== null && Number(v) > 0 ? Number(v) : null);
+            f[name].min = read(q.get(`${name}_min`));
+            f[name].max = read(q.get(`${name}_max`));
           }
           if (parseBbox(q.get('bbox'))) f.bbox = q.get('bbox');
           if ((q.get('order') || '').replace(/^-/, '') in SORT_KEYS) f.order = q.get('order');
@@ -945,8 +960,8 @@
           if (f.until) q.set('until', f.until);
           f.sports.forEach((s) => q.append('sport', s));
           for (const name in RANGES) {
-            if (f[name].min > 0) q.set(`${name}_min`, f[name].min);
-            if (f[name].max !== this.bounds[name]) q.set(`${name}_max`, f[name].max);
+            if (f[name].min != null) q.set(`${name}_min`, f[name].min);
+            if (f[name].max != null) q.set(`${name}_max`, f[name].max);
           }
           if (f.bbox) q.set('bbox', f.bbox);
           if (f.order) q.set('order', f.order);
@@ -958,7 +973,7 @@
 
         refresh() {
           const c = compile(this.filters);
-          const sessions = [], sportPool = [], calendarPool = [];
+          const sessions = [], sportPool = [], calendarPool = [], sliderPool = [];
           let hiddenWithoutGps = 0;
           // Each facet ignores its own filter: the cards every sport, the
           // calendar and the chart the picked period, the GPS notice the map
@@ -968,11 +983,13 @@
             if (period && sport && ranges && bbox) sessions.push(s);
             if (period && ranges && bbox) sportPool.push(s);
             if (sport && ranges && bbox) calendarPool.push(s);
+            if (period && sport && bbox) sliderPool.push(s);
             if (c.hasBbox && period && sport && ranges && s.lat == null) hiddenWithoutGps++;
           }
 
           const points = mapPoints(sessions, places);
           calendarRows = calendarPool;
+          this.bounds = sliderBounds(sliderPool);
           this.results = {
             sessions: sortRows(sessions, this.filters.order),
             cards: sportCards(sportPool, this.filters.sports, labels, series),
@@ -1028,27 +1045,45 @@
         },
 
         /* ---------- sliders ---------- */
+        // Where a slider's handles sit: an open end at its extremity, a
+        // value kept inside the current extent.
+        handles(name) {
+          const { lo, hi } = this.bounds[name];
+          const { min, max } = this.filters[name];
+          const clamp = (v) => Math.min(Math.max(v, lo), hi);
+          return { min: min == null ? lo : clamp(min), max: max == null ? hi : clamp(max) };
+        },
+
+        // Moving a handle to its extremity leaves that end open again.
         slide(name, end, input) {
-          const range = this.filters[name];
+          const { lo, hi } = this.bounds[name];
+          const handles = this.handles(name);
           let value = Number(input.value);
           // Keep the handles from crossing over each other.
-          if (end === 'min') value = Math.min(value, range.max);
-          else value = Math.max(value, range.min);
+          if (end === 'min') value = Math.min(value, handles.max);
+          else value = Math.max(value, handles.min);
           input.value = value;
-          range[end] = value;
+          this.filters[name][end] = value === (end === 'min' ? lo : hi) ? null : value;
+        },
+
+        // Whether the slider currently narrows anything down.
+        sliderActive(name) {
+          const { lo, hi } = this.bounds[name];
+          const { min, max } = this.handles(name);
+          return min > lo || max < hi;
         },
 
         sliderText(name) {
-          const { min, max } = this.filters[name];
+          const { min, max } = this.handles(name);
           const spec = RANGES[name];
-          if (min === 0 && max === this.bounds[name]) return 'indifférent';
           return `${formatSlider(min, spec.unit, spec.mode)} – ${formatSlider(max, spec.unit, spec.mode)}`;
         },
 
         sliderFill(name) {
-          const { min, max } = this.filters[name];
-          const bound = this.bounds[name] || 1;
-          return { '--from': `${(min / bound) * 100}%`, '--to': `${(max / bound) * 100}%` };
+          const { lo, hi } = this.bounds[name];
+          const { min, max } = this.handles(name);
+          const at = (v) => `${((v - lo) / (hi - lo)) * 100}%`;
+          return { '--from': at(min), '--to': at(max) };
         },
 
         step: (name) => RANGES[name].step,

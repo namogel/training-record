@@ -100,15 +100,16 @@
             <template x-for="range in sliders" :key="range.name">
               <div class="field">
                 <span class="label"><span x-text="range.label"></span>
-                  <output class="out" x-text="sliderText(range.name)"></output></span>
-                <!-- :max before :value, or the browser clamps the value to the default max of 100. -->
+                  <output class="out" :class="{ active: sliderActive(range.name) }"
+                          x-text="sliderText(range.name)"></output></span>
+                <!-- :min and :max before :value, or the browser clamps the value to its default 0–100. -->
                 <div class="dual" :style="sliderFill(range.name)">
-                  <input type="range" min="0" :max="bounds[range.name]" :step="step(range.name)"
-                         :value="filters[range.name].min" @input="slide(range.name, 'min', $el)"
-                         :aria-label="`${range.label} minimum`">
-                  <input type="range" min="0" :max="bounds[range.name]" :step="step(range.name)"
-                         :value="filters[range.name].max" @input="slide(range.name, 'max', $el)"
-                         :aria-label="`${range.label} maximum`">
+                  <input type="range" :min="bounds[range.name].lo" :max="bounds[range.name].hi"
+                         :step="step(range.name)" :value="handles(range.name).min"
+                         @input="slide(range.name, 'min', $el)" :aria-label="`${range.label} minimum`">
+                  <input type="range" :min="bounds[range.name].lo" :max="bounds[range.name].hi"
+                         :step="step(range.name)" :value="handles(range.name).max"
+                         @input="slide(range.name, 'max', $el)" :aria-label="`${range.label} maximum`">
                 </div>
               </div>
             </template>
