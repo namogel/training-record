@@ -686,15 +686,48 @@
   }
 
   /* ---------- map ---------- */
-  function createMap(el) {
-    const map = L.map(el, { scrollWheelZoom: true }).setView([46.6, 2.5], 5);
+  /* Mapbox's own styles, the ones Polar Flow uses, when the server has a token:
+   * raster tiles from the Static Tiles API, so Leaflet stays the only map library. */
+  const MAPBOX_STYLES = {
+    'Relief': 'outdoors-v11',
+    'Plan': 'streets-v11',
+    'Satellite': 'satellite-streets-v11',
+  };
 
+  function mapboxLayer(style, token) {
+    return L.tileLayer(
+      `https://api.mapbox.com/styles/v1/mapbox/${style}/tiles/512/{z}/{x}/{y}{r}?access_token=${token}`,
+      {
+        // 512 px tiles, one zoom level up, so labels keep their usual size.
+        tileSize: 512,
+        zoomOffset: -1,
+        maxZoom: 20,
+        attribution: '&copy; <a href="https://www.mapbox.com/about/maps/" target="_blank">Mapbox</a>'
+          + ' &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>'
+          + ' <strong><a href="https://apps.mapbox.com/feedback/" target="_blank">Améliorer cette carte</a></strong>',
+      },
+    );
+  }
+
+  /* Mapbox's terms want its wordmark on the map, not only in the attribution. */
+  const MapboxLogo = L.Control.extend({
+    options: { position: 'bottomleft' },
+    onAdd() {
+      const link = node('a', 'mapbox-logo');
+      link.href = 'https://www.mapbox.com/';
+      link.target = '_blank';
+      link.setAttribute('aria-label', 'Mapbox');
+      return link;
+    },
+  });
+
+  function keylessBasemaps() {
     // Not tile.openstreetmap.org: it answers blocked clients with a valid 200 PNG
     // reading "access blocked", so Leaflet never fires tileerror and an automatic
-    // fallback cannot detect it. These are keyless providers; the layer switcher
-    // in the map corner lets you move on if one starts refusing traffic.
+    // fallback cannot detect it. The layer switcher in the map corner lets you
+    // move on if one starts refusing traffic.
     const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
-    const basemaps = {
+    return {
       'Clair': L.tileLayer(esri + 'Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
         { attribution: 'Fonds de carte &copy; Esri', maxZoom: 16 }),
       'Routes': L.tileLayer(esri + 'World_Street_Map/MapServer/tile/{z}/{y}/{x}',
@@ -704,8 +737,18 @@
       'Vélo': L.tileLayer('https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png',
         { attribution: '&copy; CyclOSM, contributeurs OpenStreetMap', maxZoom: 19 }),
     };
-    basemaps['Clair'].addTo(map);
+  }
+
+  /* With a Mapbox token, Polar Flow's maps; without (e.g. a local run with
+   * none configured), keyless providers. */
+  function createMap(el, mapboxToken) {
+    const map = L.map(el, { scrollWheelZoom: true }).setView([46.6, 2.5], 5);
+    const basemaps = mapboxToken
+      ? Object.fromEntries(Object.entries(MAPBOX_STYLES).map(([name, style]) => [name, mapboxLayer(style, mapboxToken)]))
+      : keylessBasemaps();
+    Object.values(basemaps)[0].addTo(map);
     L.control.layers(basemaps, null, { position: 'topright' }).addTo(map);
+    if (mapboxToken) new MapboxLogo().addTo(map);
     return map;
   }
 
@@ -780,6 +823,7 @@
       let places = {};
       let labels = {};
       let map = null;
+      let mapboxToken = ''; // from the server, with the sessions
       let markers = null;
       let suppressMove = false;
       let dataVersion = 0; // bumped by each load, so the calendar rebuilds after a sync
@@ -833,7 +877,7 @@
           }
 
           // Past the await, so the children (and $refs) exist.
-          map = createMap(this.$refs.map);
+          map = createMap(this.$refs.map, mapboxToken);
           markers = L.layerGroup().addTo(map);
           map.on('moveend', () => {
             if (!suppressMove) this.filters.bbox = this.viewport();
@@ -875,6 +919,7 @@
           labels = data.sports;
           all = data.sessions.map((row) => prepare(row, places, labels));
           this.today = data.today;
+          mapboxToken = data.mapbox_token || '';
           const first = Math.min(...all.map((s) => s.year), Number(data.today.slice(0, 4)));
           this.years = Array.from({ length: Number(data.today.slice(0, 4)) - first + 1 }, (_, i) => first + i);
           series = sportSeries(all, labels);

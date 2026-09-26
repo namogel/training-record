@@ -524,6 +524,12 @@ th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sor
   z-index: 0;
 }
 .leaflet-container { border-radius: var(--radius); font: inherit; }
+.mapbox-logo {
+  display: block;
+  width: 88px;
+  height: 23px;
+  background: url(/static/img/mapbox-logo.svg) no-repeat;
+}
 
 
 /* ---- dual range sliders ---- */

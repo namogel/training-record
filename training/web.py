@@ -62,6 +62,11 @@ POLAR_SETUP_ENDPOINTS = {"polar_setup", "polar_connect", "polar_callback", "pola
 # this app's own callback URL as the browser reached it.
 POLAR_REDIRECT_URI = os.environ.get("TRAINING_POLAR_REDIRECT_URI")
 
+# A public Mapbox token (pk.…) for the explorer's map, which then uses Polar
+# Flow's Mapbox styles. It ends up in the browser anyway: restrict it to this
+# site's URLs in the Mapbox account. Unset, the map uses keyless tile servers.
+MAPBOX_TOKEN = os.environ.get("TRAINING_MAPBOX_TOKEN", "")
+
 # Behind a proxy (Fly.io's), every request comes from the proxy: the client's
 # address is in a header the proxy sets. Only read when configured, since
 # without that proxy anyone could send the header and pick their own IP.
@@ -335,6 +340,7 @@ def session_data():
         },
         "sports": {code: sport_label(code) for code in sports if code},
         "today": dt.date.today().isoformat(),
+        "mapbox_token": MAPBOX_TOKEN,
     }
 
 
