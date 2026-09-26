@@ -442,32 +442,49 @@
   }
 
   /* The chart covers one year, by month or week, or every year, by year or
-   * month, as picked with the toggle. A picked period is highlighted, not
-   * zoomed into. */
+   * month, as picked with the toggle; there, a picked period is highlighted,
+   * not zoomed into. A picked month, weeks or days get a chart of their own,
+   * by week or day. */
   const UNIT_KEYS = {
     year: (date) => date.slice(0, 4),
     month: (date) => date.slice(0, 7),
     week: (date) => isoDay(mondayOf(parseDay(date))),
+    day: (date) => date,
   };
-  const UNIT_NAMES = { year: 'an', month: 'mois', week: 'semaine' };
+  const UNIT_NAMES = { year: 'an', month: 'mois', week: 'semaine', day: 'jour' };
 
-  function chartBuckets(firstYear, lastYear, unit, today) {
-    const first = new Date(firstYear, 0, 1);
-    let last = new Date(lastYear, 11, 31);
-    if (isoDay(last) > today) last = parseDay(today); // like the calendar, stop today
+  /* Bars from `from` to `to` (ISO days): whole years for the year and month
+   * units, any range for the week and day ones. `period`: the chart of a
+   * picked period, which labels its weeks by date rather than by month. */
+  function chartBuckets(from, to, unit, today, period) {
+    const first = parseDay(from);
+    const firstYear = first.getFullYear();
+    let last = parseDay(to < today ? to : today); // like the calendar, stop today
 
     const buckets = [];
     const add = (from, to, label, title) => buckets.push({
       key: UNIT_KEYS[unit](isoDay(from)), from: isoDay(from), to: isoDay(to),
       label, title, values: new Map(), total: 0,
     });
-    if (unit === 'year') {
+    if (unit === 'day') {
+      // Each day by its number, and the first of a month by its name too.
+      for (let d = first; d <= last; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
+        const label = d.getDate() === 1 ? `1 ${MONTHS_SHORT[d.getMonth()]}` : String(d.getDate());
+        const title = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+        add(d, d, label, title[0].toUpperCase() + title.slice(1));
+      }
+    } else if (period && unit === 'week') {
+      for (let d = mondayOf(first); d <= last; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7)) {
+        add(d, new Date(d.getFullYear(), d.getMonth(), d.getDate() + 6),
+          `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`, `Semaine du ${d.toLocaleDateString('fr-FR')}`);
+      }
+    } else if (unit === 'year') {
       for (let y = firstYear; y <= last.getFullYear(); y++) {
         add(new Date(y, 0, 1), new Date(y, 11, 31), String(y), `Année ${y}`);
       }
     } else if (unit === 'month') {
       // Over several years, only each January is labelled, by its year.
-      const several = firstYear !== lastYear;
+      const several = firstYear !== last.getFullYear();
       for (let d = first; d <= last; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
         const label = !several ? MONTHS_SHORT[d.getMonth()] : d.getMonth() === 0 ? String(d.getFullYear()) : '';
         add(d, new Date(d.getFullYear(), d.getMonth() + 1, 0), label, `${MONTHS[d.getMonth()]} ${d.getFullYear()}`);
@@ -486,19 +503,20 @@
     return buckets;
   }
 
-  /* Durations, or distances with the toggle, over `scope`: { first, last,
-   * unit }, the years covered and the bars' unit. In kilometres, the sessions
-   * without a distance (indoor rides) simply do not count. */
+  /* Durations, or distances with the toggle, over `scope`: { from, to, unit,
+   * when, period }, the days covered, the bars' unit, the span for the title
+   * and whether it is a picked period's own chart. In kilometres, the
+   * sessions without a distance (indoor rides) simply do not count. */
   function volumeChart(rows, scope, f, today, series) {
-    const { first, last, unit } = scope;
+    const { from, to, unit } = scope;
     const km = f.measure === 'distance';
-    const buckets = chartBuckets(first, last, unit, today);
+    const buckets = chartBuckets(from, to, unit, today, scope.period);
     const index = new Map(buckets.map((b, i) => [b.key, i]));
 
     const used = new Map(), others = new Set();
     for (const s of rows) {
-      // Only the covered years': the first week bucket can start in December.
-      const inside = s.year >= first && s.year <= last;
+      // Only the covered days': the first week bucket can start before them.
+      const inside = s.date >= from && s.date <= to;
       const bucket = inside && buckets[index.get(UNIT_KEYS[unit](s.date))];
       const value = km ? (s.distance || 0) / 1000 : s.duration / 3600;
       if (!bucket || !value) continue;
@@ -513,10 +531,9 @@
     for (const b of buckets) b.selected = !range || (b.from <= range.to && b.to >= range.from);
 
     const what = `${km ? 'Distance' : 'Durée'} par ${UNIT_NAMES[unit]}`;
-    const when = first === last ? `en ${first}` : `de ${first} à ${last}`;
     return {
       unit,
-      title: `${what} ${when} (${km ? 'km' : 'h'})`,
+      title: `${what} ${scope.when} (${km ? 'km' : 'h'})`,
       format: km ? (v) => `${v.toFixed(1)} km` : (v) => formatSlider(Math.round(v * 60), '', 'duration'),
       tick: km ? (v) => v.toLocaleString('fr-FR') : (v) => `${v.toLocaleString('fr-FR')} h`,
       buckets,
@@ -837,6 +854,8 @@
       let chart = null;
       let icons = new Set();
       let revealSelection = false; // scroll the calendar to a period picked on the chart
+      let periodKey = null; // the period filters the chart was last scoped for
+      let pickedOnChart = false; // the period filters just changed from a click on the chart
 
       return {
         ready: false,
@@ -854,6 +873,10 @@
         // filter is on; 'all', every year, from "Toutes les années". Picking
         // a month, week or day leaves it as it is.
         chartScope: 'all',
+        // A picked month, weeks or days, which the chart then covers alone:
+        // { from, to, label, selection } (selection: the filters to go back to).
+        // Picking on that chart narrows the list down but keeps the chart.
+        chartPeriod: null,
         // The sliders' extents, from the sessions the other filters keep.
         bounds: sliderBounds([]),
         columns: COLUMNS,
@@ -968,9 +991,9 @@
           for (const name in RANGES) ranges[name] = { min: null, max: null };
           return {
             year: '', month: '', week: '', day: '', until: '', sports: [], bbox: '', order: '',
-            // The volume chart's x axis unit over one year and over all of
-            // them, and what its bars measure.
-            yearBy: 'week', allBy: 'month', measure: 'duration',
+            // The volume chart's x axis unit over one year, over all of them
+            // and over a picked period, and what its bars measure.
+            yearBy: 'week', allBy: 'month', periodBy: 'day', measure: 'duration',
             ...ranges,
           };
         },
@@ -983,6 +1006,8 @@
           else if (parseDay(q.get('week'))) f.week = q.get('week');
           else if (parseDay(q.get('day'))) f.day = q.get('day');
           else if (this.years.includes(year)) f.year = year;
+          // No period at all opens on this year; "all" keeps every year.
+          else if (q.get('year') !== 'all') f.year = this.currentYear();
           // Only a later month, week or day of the same kind stretches the range.
           const until = q.get('until') || '';
           const kind = PERIODS.find((k) => f[k]);
@@ -999,6 +1024,7 @@
           if ((q.get('order') || '').replace(/^-/, '') in SORT_KEYS) f.order = q.get('order');
           if (q.get('year_by') === 'month') f.yearBy = 'month';
           if (q.get('all_by') === 'year') f.allBy = 'year';
+          if (q.get('period_by') === 'week') f.periodBy = 'week';
           if (q.get('measure') === 'distance') f.measure = 'distance';
           return f;
         },
@@ -1009,7 +1035,9 @@
         toUrl() {
           const f = this.filters;
           const q = new URLSearchParams();
-          if (f.year) q.set('year', f.year);
+          // This year is the default, and no period at all has to be said.
+          if (!PERIODS.some((k) => f[k])) q.set('year', 'all');
+          else if (f.year && f.year !== this.currentYear()) q.set('year', f.year);
           if (f.month) q.set('month', f.month);
           if (f.week) q.set('week', f.week);
           if (f.day) q.set('day', f.day);
@@ -1023,6 +1051,7 @@
           if (f.order) q.set('order', f.order);
           if (f.yearBy !== 'week') q.set('year_by', f.yearBy);
           if (f.allBy !== 'month') q.set('all_by', f.allBy);
+          if (f.periodBy !== 'day') q.set('period_by', f.periodBy);
           if (f.measure !== 'duration') q.set('measure', f.measure);
           history.replaceState(null, '', q.size ? `${location.pathname}?${q}` : location.pathname);
         },
@@ -1069,24 +1098,56 @@
 
         reset() {
           // The chart's units are a way of looking, not filters: they stay.
-          const { yearBy, allBy, measure } = this.filters;
-          this.chartScope = 'all';
-          this.filters = { ...this.defaults(), yearBy, allBy, measure };
+          const { yearBy, allBy, periodBy, measure } = this.filters;
+          this.chartScope = 'year';
+          this.viewYear = this.currentYear();
+          revealSelection = true;
+          this.filters = { ...this.defaults(), year: this.currentYear(), yearBy, allBy, periodBy, measure };
+        },
+
+        // The years always run up to today's.
+        currentYear() {
+          return this.years.at(-1);
         },
 
         /* ---------- volume chart ---------- */
         // The x axis toggle's two choices, which depend on the chart's scope.
         unitChoices() {
+          if (this.chartPeriod) {
+            return [{ field: 'periodBy', value: 'week', label: 'Semaines' }, { field: 'periodBy', value: 'day', label: 'Jours' }];
+          }
           return this.chartScope === 'all'
             ? [{ field: 'allBy', value: 'year', label: 'Années' }, { field: 'allBy', value: 'month', label: 'Mois' }]
             : [{ field: 'yearBy', value: 'month', label: 'Mois' }, { field: 'yearBy', value: 'week', label: 'Semaines' }];
         },
 
+        /* When the period filters change: a month, weeks or days picked
+         * elsewhere than on the chart become the chart's span; a single day
+         * does not (one bar), and a year or nothing gives the year or
+         * all-years chart back. */
+        scopeChart() {
+          const f = this.filters;
+          const key = PERIODS.map((k) => f[k]).concat(f.until).join('|');
+          if (key === periodKey) return;
+          periodKey = key;
+          if (pickedOnChart && this.chartPeriod) return;
+          const range = periodRange(f);
+          this.chartPeriod = range && !f.year && (f.month || f.week || f.until)
+            ? { ...range, label: this.periodLabel(), selection: { month: f.month, week: f.week, day: f.day, until: f.until } }
+            : null;
+        },
+
         updateChart() {
           const f = this.filters;
-          const scope = this.chartScope === 'all'
-            ? { first: this.years[0], last: this.years.at(-1), unit: f.allBy }
-            : { first: this.viewYear, last: this.viewYear, unit: f.yearBy };
+          this.scopeChart();
+          pickedOnChart = false;
+          const lower = (text) => text[0].toLowerCase() + text.slice(1);
+          const [first, last] = [this.years[0], this.years.at(-1)];
+          const scope = this.chartPeriod
+            ? { ...this.chartPeriod, unit: f.periodBy, when: `· ${lower(this.chartPeriod.label)}`, period: true }
+            : this.chartScope === 'all'
+              ? { from: `${first}-01-01`, to: `${last}-12-31`, unit: f.allBy, when: first === last ? `en ${first}` : `de ${first} à ${last}` }
+              : { from: `${this.viewYear}-01-01`, to: `${this.viewYear}-12-31`, unit: f.yearBy, when: `en ${this.viewYear}` };
           chart = volumeChart(calendarRows, scope, f, this.today, series);
           this.results.chart = { title: chart.title, series: chart.series };
           this.drawChart();
@@ -1099,6 +1160,16 @@
             revealSelection = true;
             // Shift-click stretches from the start of a selection of the same kind.
             const anchor = extend ? this.filters[chart.unit] || last.key : first.key;
+            if (this.chartPeriod) {
+              pickedOnChart = true;
+              // Picking the picked bars again goes back to the whole period.
+              const f = this.filters;
+              const [from, to] = anchor <= last.key ? [anchor, last.key] : [last.key, anchor];
+              if (f[chart.unit] === from && (f.until || from) === to) {
+                Object.assign(f, { year: '', ...this.chartPeriod.selection });
+                return;
+              }
+            }
             this.pickRange(chart.unit, anchor, last.key);
           });
         },
