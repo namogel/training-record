@@ -825,6 +825,9 @@
       let map = null;
       let mapboxToken = ''; // from the server, with the sessions
       let markers = null;
+      let routeLayer = null; // the route on show, drawn instead of the markers
+      let viewBeforeRoute = null; // where the map was, to go back there
+      const routeCache = new Map(); // session id -> its lines, once fetched
       let suppressMove = false;
       let dataVersion = 0; // bumped by each load, so the calendar rebuilds after a sync
       let calendarKey = null; // what the calendar was last built from
@@ -840,6 +843,9 @@
         error: '',
         syncing: false,
         sync: { message: '', failed: false },
+        // The session whose route the map shows, instead of the dots:
+        // { id, title, note } (note: loading, no GPS, an error).
+        route: null,
         today: isoDay(new Date()),
         years: [], // every year from the first session's to this one, oldest first
         viewYear: null, // the year in view in the calendar, which the chart shows
@@ -880,7 +886,12 @@
           map = createMap(this.$refs.map, mapboxToken);
           markers = L.layerGroup().addTo(map);
           map.on('moveend', () => {
-            if (!suppressMove) this.filters.bbox = this.viewport();
+            // Around a route, the map is only for looking: it filters nothing.
+            if (!suppressMove && !this.route) this.filters.bbox = this.viewport();
+          });
+          routeLayer = L.featureGroup().addTo(map);
+          document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && this.route) this.closeRoute();
           });
           // Also covers the chart appearing, since it is hidden while empty.
           new ResizeObserver(() => this.drawChart()).observe(this.$refs.chart);
@@ -1046,10 +1057,13 @@
 
           this.drawCalendar();
           this.updateChart();
-          this.drawMarkers(points);
-          // Only refit while the map is not itself a filter, so it never
-          // fights the user for control of the viewport.
-          if (!c.hasBbox) this.fitToPoints(points);
+          // While a route is on show, the dots wait for it to be closed.
+          if (!this.route) {
+            this.drawMarkers(points);
+            // Only refit while the map is not itself a filter, so it never
+            // fights the user for control of the viewport.
+            if (!c.hasBbox) this.fitToPoints(points);
+          }
           this.toUrl();
         },
 
@@ -1377,7 +1391,77 @@
         },
 
         resetMap() {
+          this.closeRoute();
           this.filters.bbox = '';
+        },
+
+        /* ---------- one session's route ---------- */
+        rowClick(event, s) {
+          if (s.lat == null || event.target.closest('a, button')) return;
+          if (this.route && this.route.id === s.id) return this.closeRoute();
+          this.showRoute(s);
+        },
+
+        async showRoute(s) {
+          if (!this.route) {
+            viewBeforeRoute = { center: map.getCenter(), zoom: map.getZoom() };
+            markers.clearLayers();
+          }
+          routeLayer.clearLayers();
+          const title = `${s.label} · ${s.show.date}${s.show.city ? ` · ${s.show.city}` : ''}`;
+          this.route = { id: s.id, title, note: 'Chargement du parcours…' };
+          let lines = routeCache.get(s.id);
+          if (!lines) {
+            try {
+              const response = await fetch(`/api/sessions/${s.id}/route.json`);
+              if (response.status === 401) return toLogin();
+              const body = await response.json().catch(() => ({}));
+              if (!response.ok) throw new Error(body.message || `HTTP ${response.status}`);
+              lines = body.segments;
+              routeCache.set(s.id, lines);
+            } catch (err) {
+              if (this.route && this.route.id === s.id) this.route.note = `Parcours indisponible (${err.message})`;
+              return;
+            }
+          }
+          if (!this.route || this.route.id !== s.id) return; // closed or replaced meanwhile
+          this.route.note = lines.length ? '' : 'Pas de trace GPS pour cette séance';
+          this.drawRoute(lines, s);
+        },
+
+        drawRoute(lines, s) {
+          if (!lines.length) {
+            // No track: at least the start point the dots came from.
+            L.circleMarker([s.lat, s.lon], { radius: 7, color: '#2f6fed', weight: 2, fillOpacity: 0.35 })
+              .addTo(routeLayer);
+            this.moveMap(() => map.setView([s.lat, s.lon], Math.max(map.getZoom(), 13), { animate: false }));
+            return;
+          }
+          lines.forEach((line) => {
+            // A white casing under the line keeps it readable on any background.
+            L.polyline(line, { color: '#fff', weight: 7, opacity: 0.9 }).addTo(routeLayer);
+            L.polyline(line, { color: '#2f6fed', weight: 4 }).addTo(routeLayer);
+          });
+          const first = lines[0][0];
+          const lastLine = lines[lines.length - 1];
+          const last = lastLine[lastLine.length - 1];
+          L.circleMarker(last, { radius: 6, color: '#fff', weight: 2, fillColor: '#d92d20', fillOpacity: 1 })
+            .bindTooltip('Arrivée').addTo(routeLayer);
+          L.circleMarker(first, { radius: 6, color: '#fff', weight: 2, fillColor: '#12b76a', fillOpacity: 1 })
+            .bindTooltip('Départ').addTo(routeLayer);
+          this.moveMap(() => map.fitBounds(routeLayer.getBounds().pad(0.1), { animate: false }));
+        },
+
+        closeRoute() {
+          if (!this.route) return;
+          this.route = null;
+          routeLayer.clearLayers();
+          this.drawMarkers(this.results.points);
+          if (viewBeforeRoute) {
+            const { center, zoom } = viewBeforeRoute;
+            this.moveMap(() => map.setView(center, zoom, { animate: false }));
+            viewBeforeRoute = null;
+          }
         },
       };
     });

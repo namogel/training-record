@@ -25,6 +25,7 @@ from . import auth
 from .db import PROJECT_ROOT, connect
 from .models import TrainingSession, sessions, sport_label
 from .polar_token import DbTokenStore, PolarAccountTaken
+from .routes import RouteNotFound, session_route
 from .sync import EARLIEST, import_step, sync
 
 # Here rather than under __main__, so the sync's progress also shows in gunicorn's logs.
@@ -342,6 +343,27 @@ def session_data():
         "today": dt.date.today().isoformat(),
         "mapbox_token": MAPBOX_TOKEN,
     }
+
+
+@app.get("/api/sessions/<int:session_id>/route.json")
+def session_route_data(session_id: int):
+    """The session's GPS track as lines of [lat, lon], for the map.
+
+    The first time, it comes from Polar (a second or so), then from the database.
+    """
+    with connect() as conn:
+        found = sessions(conn, "id = ? AND user_id = ?", (session_id, g.user.id))
+        if not found:
+            return {"message": "no such session"}, 404
+        try:
+            segments = session_route(conn, found[0])
+        except RouteNotFound as exc:
+            logger.info("route of session %s: %s", session_id, exc)
+            return {"message": "Polar n'a plus cette séance."}, 404
+        except AccessLinkError as exc:
+            logger.warning("route of session %s failed: %s", session_id, exc)
+            return {"message": str(exc)}, 502
+    return {"segments": segments}
 
 
 @app.post("/api/sync-polar")

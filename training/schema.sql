@@ -111,3 +111,13 @@ CREATE TABLE IF NOT EXISTS signup (
     signed_up_at timestamp NOT NULL
 );
 CREATE INDEX IF NOT EXISTS signup_ip ON signup (ip, signed_up_at);
+
+-- GPS tracks, fetched from Polar the first time the page shows a session's
+-- route (training/routes.py), then served from here.
+CREATE TABLE IF NOT EXISTS training_route (
+    session_id INTEGER PRIMARY KEY REFERENCES training_trainingsession (id) ON DELETE CASCADE,
+    -- JSON: one [[lat, lon], ...] line per exercise, so a multisport session
+    -- has several; [] for a session recorded without GPS.
+    segments TEXT NOT NULL,
+    fetched_at timestamp NOT NULL
+);

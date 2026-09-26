@@ -485,6 +485,9 @@ tbody td {
 tbody tr:hover { background: #fafbfc; }
 tbody tr.active td { background: var(--accent-soft); }
 tbody tr.active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+tbody tr.has-route { cursor: pointer; }
+tbody tr.selected td { background: var(--accent-soft); }
+tbody tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 /* Sortable headers: the whole label is the button. */
 th .sort {
@@ -516,6 +519,42 @@ th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sor
 .polar-link:hover, .polar-link:focus-visible { opacity: 1; }
 .polar-link img { display: block; }
 .empty { padding: 2.5rem 1rem; text-align: center; color: var(--muted); }
+
+/* Holds the map and, over it, the bar of the route on show. */
+.map-wrap { position: relative; }
+.route-bar {
+  position: absolute;
+  top: 0.6rem;
+  left: 3.4rem; /* clear of the zoom buttons */
+  right: 3.6rem; /* and of the layer switcher */
+  z-index: 1000; /* above Leaflet's panes and controls */
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.35rem 0.4rem 0.35rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.15);
+  font-size: 0.85rem;
+}
+.route-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route-note { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.route-close {
+  flex: none;
+  margin-left: auto;
+  width: 1.8rem;
+  height: 1.8rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 1.3rem;
+  line-height: 1;
+  color: var(--muted);
+  cursor: pointer;
+}
+.route-close:hover, .route-close:focus-visible { background: var(--accent-soft); color: var(--accent); }
+[x-cloak] { display: none !important; }
 
 #map {
   height: 72vh;

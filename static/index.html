@@ -160,7 +160,9 @@
           </thead>
           <tbody>
             <template x-for="s in results.sessions" :key="s.id">
-              <tr :data-place="s.place">
+              <tr :data-place="s.place" @click="rowClick($event, s)"
+                  :class="{ 'has-route': s.lat != null, selected: route && route.id === s.id }"
+                  :title="s.lat != null ? 'Afficher le parcours sur la carte' : null">
                 <td x-text="s.show.date"></td>
                 <td class="muted" x-text="s.time"></td>
                 <td><span class="sport" :style="{ '--sport': sportColor(s.sport) }" x-text="s.label"></span></td>
@@ -188,7 +190,16 @@
         </table>
       </div>
     </div>
-    <div id="map" x-ref="map"></div>
+    <div class="map-wrap">
+      <div id="map" x-ref="map"></div>
+      <!-- Over the map while it shows one session's route instead of the dots. -->
+      <div class="route-bar" x-show="route" x-cloak role="status">
+        <span class="route-title" x-text="route && route.title"></span>
+        <span class="route-note" x-show="route && route.note" x-text="route && route.note"></span>
+        <button type="button" class="route-close" @click="closeRoute()"
+                title="Revenir aux séances (Échap)" aria-label="Revenir aux séances">×</button>
+      </div>
+    </div>
   </div>
 </main>
 </div>
