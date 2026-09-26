@@ -3,8 +3,12 @@
     python -m training.sync              # the last week or so (the regular sync)
     python -m training.sync --all        # full history, e.g. the first run
     python -m training.sync --dry-run    # report what would change, write nothing
+    python -m training.sync --user NAME  # only this user (default: all who connected Polar)
 
-Needs a token from `python -m training.polar_token authorize`.
+Needs users who connected Polar, on the web app.
+
+A newly connected user's history comes in through import_step, one chunk per
+call, so that the web app can show progress and no request runs for long.
 
 Speed: the API's session list carries none. A single-sport session gets Polar's
 own figures from the per-day `statistics` feature (they exclude pauses, which
@@ -23,48 +27,81 @@ from typing import Any
 
 from polar.accesslink import (
     AccessLinkClient,
+    MAX_RANGE_DAYS,
     AccessLinkError,
     _extract_sessions,
     parse_session,
     sports_catalog,
 )
-from training.db import connect
+from training.auth import normalize
+from training.db import connect, transaction
 from training.polar_token import DbTokenStore
 from training.importing import START_TOLERANCE, attach_place, find_by_start, model_values
 from training.models import TrainingSession, save_session, sessions
 
 EARLIEST = dt.date(2010, 1, 1)
+IMPORT_CHUNK = dt.timedelta(days=MAX_RANGE_DAYS)  # one list request per import step
 DEFAULT_OVERLAP_DAYS = 7  # re-read recent days: late uploads and edits in Flow
 SPEED_STAT = "STATISTICS_TYPE_SPEED"
 
 
 def sync(
     conn: sqlite3.Connection,
+    user_id: int,
     since: dt.date | None = None,
+    until: dt.date | None = None,
     *,
     dry_run: bool = False,
     geocode: bool = True,
     report: Callable[[str], Any] = print,
 ) -> str:
-    """Sync sessions from `since` (default: a week before the latest one stored).
+    """Sync the user's sessions from `since` (default: a week before the latest
+    one stored) to `until`, excluded (default: up to today).
 
     Progress goes to `report`; returns the summary line. Raises AccessLinkError
     when Polar refuses (token, maintenance, API error).
     """
-    return PolarSync(conn, report).run(since, dry_run=dry_run, geocode=geocode)
+    return PolarSync(conn, user_id, report).run(since, until, dry_run=dry_run, geocode=geocode)
+
+
+def import_step(conn: sqlite3.Connection, user_id: int, *, report: Callable[[str], Any] = print) -> dt.date | None:
+    """Import the next chunk of the user's history, going backwards.
+
+    Returns the new polar_account.imported_from: None once the history is
+    complete (back to EARLIEST). Two steps at once would import the same
+    chunk twice, so a step whose chunk was done in the meantime does nothing.
+    """
+    imported_from = _imported_from(conn, user_id)
+    if imported_from is None:
+        return None
+    start = max(imported_from - IMPORT_CHUNK, EARLIEST)
+    sync(conn, user_id, start, imported_from, report=report)
+    done = None if start <= EARLIEST else start
+    with transaction(conn):
+        if _imported_from(conn, user_id) == imported_from:
+            conn.execute("UPDATE polar_account SET imported_from = ? WHERE user_id = ?", (done, user_id))
+    return _imported_from(conn, user_id)
+
+
+def _imported_from(conn: sqlite3.Connection, user_id: int) -> dt.date | None:
+    row = conn.execute("SELECT imported_from FROM polar_account WHERE user_id = ?", (user_id,)).fetchone()
+    if row is None:
+        raise AccessLinkError("Polar is not connected for this user")
+    return row["imported_from"]
 
 
 class PolarSync:
-    def __init__(self, conn: sqlite3.Connection, report: Callable[[str], Any]) -> None:
+    def __init__(self, conn: sqlite3.Connection, user_id: int, report: Callable[[str], Any]) -> None:
         self.conn = conn
+        self.user_id = user_id
         self.report = report
-        self._client = AccessLinkClient(DbTokenStore())
+        self._client = AccessLinkClient(DbTokenStore(user_id))
         self._stats_by_day: dict[dt.date, dict[str, dict[str, Any]]] = {}
 
-    def run(self, since: dt.date | None, *, dry_run: bool, geocode: bool) -> str:
+    def run(self, since: dt.date | None, until: dt.date | None, *, dry_run: bool, geocode: bool) -> str:
         catalog = sports_catalog(self._client)
         since = since or self._default_since()
-        until = dt.date.today() + dt.timedelta(days=1)
+        until = until or dt.date.today() + dt.timedelta(days=1)
         self.report(f"fetching sessions from {since} to {until}...")
         payloads = self._client.training_sessions(since, until)
 
@@ -87,7 +124,9 @@ class PolarSync:
         return summary
 
     def _default_since(self) -> dt.date:
-        latest = self.conn.execute("SELECT max(local_date) FROM training_trainingsession").fetchone()[0]
+        latest = self.conn.execute(
+            "SELECT max(local_date) FROM training_trainingsession WHERE user_id = ?", (self.user_id,)
+        ).fetchone()[0]
         if not latest:  # an aggregate: SQLite returns the stored text
             return EARLIEST
         return dt.date.fromisoformat(latest) - dt.timedelta(days=DEFAULT_OVERLAP_DAYS)
@@ -96,11 +135,13 @@ class PolarSync:
         fields = parse_session(payload, catalog)
         multisport = len(payload.get("exercises") or []) > 1
 
-        found = sessions(self.conn, "accesslink_id = ?", (fields["accesslink_id"],))
+        found = sessions(
+            self.conn, "user_id = ? AND accesslink_id = ?", (self.user_id, fields["accesslink_id"])
+        )
         session = found[0] if found else None
         linked_now = False
         if session is None:
-            session = find_by_start(self.conn, fields["started_at"], unlinked=True)
+            session = find_by_start(self.conn, self.user_id, fields["started_at"], unlinked=True)
             linked_now = session is not None
         is_new = session is None
 
@@ -118,7 +159,7 @@ class PolarSync:
             values.pop("max_speed_kmh")
 
         if is_new:
-            session = TrainingSession(**values)
+            session = TrainingSession(user_id=self.user_id, **values)
             if not dry_run:
                 save_session(self.conn, session)
             return "new", [], session
@@ -179,20 +220,39 @@ def main(argv: list[str] | None = None) -> None:
     window = parser.add_mutually_exclusive_group()
     window.add_argument("--since", type=dt.date.fromisoformat, metavar="YYYY-MM-DD")
     window.add_argument("--all", action="store_true", help="the whole history")
+    parser.add_argument("--user", metavar="NAME", help="only this user")
     parser.add_argument("--dry-run", action="store_true", help="report only, write nothing")
     parser.add_argument("--no-geocode", action="store_true")
     args = parser.parse_args(argv)
 
+    failed = False
     with connect() as conn:
-        try:
-            sync(
-                conn,
-                EARLIEST if args.all else args.since,
-                dry_run=args.dry_run,
-                geocode=not args.no_geocode,
-            )
-        except AccessLinkError as exc:
-            sys.exit(f"error: {exc}")
+        users = conn.execute(
+            "SELECT id, username FROM app_user JOIN polar_account ON user_id = app_user.id"
+            + (" WHERE username = ?" if args.user else "")
+            + " ORDER BY id",
+            (normalize(args.user),) if args.user else (),
+        ).fetchall()
+        if not users:
+            sys.exit(f"error: {'no user' if args.user else 'nobody'} with Polar connected")
+        for user in users:
+            print(f"--- {user['username']}")
+            try:
+                sync(
+                    conn,
+                    user["id"],
+                    EARLIEST if args.all else args.since,
+                    dry_run=args.dry_run,
+                    geocode=not args.no_geocode,
+                )
+            except AccessLinkError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                failed = True
+                continue
+            if args.all and not args.dry_run:  # the whole history is in
+                conn.execute("UPDATE polar_account SET imported_from = NULL WHERE user_id = ?", (user["id"],))
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

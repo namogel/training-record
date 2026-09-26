@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Polar · Journal d'entraînement</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="login-page">
+<main class="login polar-setup">
+  {% if error %}<p class="login-error" role="alert">{{ error }}</p>{% endif %}
+  {% if state == "unlinked" %}
+    <h1>Connecter Polar</h1>
+    <p>Le journal lit vos séances dans Polar Flow, par l'API officielle de Polar.
+       Autorisez-le à lire vos séances d'entraînement : tout votre historique sera ensuite importé.</p>
+    <a class="button" href="/polar/connect">Connecter mon compte Polar</a>
+  {% else %}
+    <h1>Import de l'historique</h1>
+    <p>Vos séances arrivent de Polar, en remontant le temps jusqu'en {{ earliest[:4] }}.
+       Gardez cette page ouverte : le journal s'affichera à la fin.</p>
+    <progress id="progress" max="1" value="0"></progress>
+    <p class="import-status" id="status" role="status"></p>
+    <button type="button" id="retry" hidden>Reprendre l'import</button>
+  {% endif %}
+  <form method="post" action="/logout" class="login-alt">
+    Connecté en tant que {{ username }} · <button type="submit" class="link">Se déconnecter</button>
+  </form>
+</main>
+{% if state == "importing" %}
+<script>
+  /* One POST imports one chunk of history, going backwards; loop until the
+   * server says the whole history is in, then open the explorer. */
+  (() => {
+    const earliest = Date.parse('{{ earliest }}');
+    const today = Date.parse('{{ today }}');
+    const progress = document.getElementById('progress');
+    const status = document.getElementById('status');
+    const retry = document.getElementById('retry');
+    const monthYear = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' });
+
+    function show(importedFrom) {
+      const from = Date.parse(importedFrom);
+      progress.value = Math.min(Math.max((today - from) / (today - earliest), 0), 1);
+      status.textContent = from < today ? `Séances importées depuis ${monthYear.format(from)}` : 'Démarrage…';
+    }
+
+    async function run() {
+      retry.hidden = true;
+      status.classList.remove('failed');
+      try {
+        for (;;) {
+          const response = await fetch('/api/polar/import', { method: 'POST' });
+          if (response.status === 401) return location.assign('/login');
+          const body = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(body.message || `HTTP ${response.status}`);
+          if (!body.imported_from) return location.assign('/');
+          show(body.imported_from);
+        }
+      } catch (error) {
+        status.textContent = `L'import s'est interrompu : ${error.message}`;
+        status.classList.add('failed');
+        retry.hidden = false;
+      }
+    }
+
+    retry.addEventListener('click', run);
+    show('{{ imported_from }}');
+    run();
+  })();
+</script>
+{% endif %}
+</body>
+</html>

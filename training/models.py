@@ -78,6 +78,7 @@ class TrainingSession:
     """One Polar training session, flattened from its summary.json."""
 
     id: int | None = None
+    user_id: int  # whose session: every query goes through it
     # Flow's training-session id: known only for sessions imported from Flow's web
     # app before the API sync existed; AccessLink does not expose it (and its
     # exercise id does not open the Flow page). The Polar Flow link is built from it.

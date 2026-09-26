@@ -1,49 +1,34 @@
-"""Polar's official AccessLink API (v4), for syncing sessions without a browser cookie.
+"""Polar's official AccessLink API (v4): OAuth and the training sessions list.
 
-    python -m polar.accesslink authorize   # one-off: grant access in the browser
-    python -m polar.accesslink check       # list recent sessions with the saved token
+Setup: create a client at https://admin.polaraccesslink.com, with the web app's
+callback as redirect URL (see training.web), then put POLAR_CLIENT_ID and
+POLAR_CLIENT_SECRET in .env.
 
-Setup: create a client at https://admin.polaraccesslink.com with the redirect URL
-below, then put POLAR_CLIENT_ID and POLAR_CLIENT_SECRET in .env.
-
-Access tokens last 12 hours; the refresh token renews them, so after `authorize`
-the stored token keeps working without a browser. Tokens rotate on refresh,
-which is why they live in their own file rather than in .env. The training app
-keeps its token in its database instead: see training/polar_token.py.
+Access tokens last 12 hours; the refresh token renews them without a browser.
+Tokens rotate on refresh, so the client hands every renewed token back to its
+store: the training app keeps them in its database (training/polar_token.py).
 """
 
 from __future__ import annotations
 
-import argparse
+import base64
 import datetime as dt
-import html
-import http.server
 import json
 import logging
 import os
-import secrets
-import sys
 import time
-import webbrowser
-from pathlib import Path
-from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from typing import Any, Protocol
+from urllib.parse import urlencode
 
 import requests
-from dotenv import load_dotenv
 
 AUTHORIZE_URL = "https://auth.polar.com/oauth/authorize"
 TOKEN_URL = "https://auth.polar.com/oauth/token"
 API_BASE = "https://www.polaraccesslink.com/v4/data"
-DEFAULT_REDIRECT_URI = "http://localhost:8765/callback"
 SCOPES = ("training_sessions:read", "sports:read")
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-TOKEN_FILE = PROJECT_ROOT / ".polar_token.json"
 
 # Refresh a little before the deadline rather than fail a request on the edge.
 EXPIRY_MARGIN_SECONDS = 300
-AUTHORIZE_TIMEOUT_SECONDS = 300
 # The list endpoint accepts at most 90 days per request.
 MAX_RANGE_DAYS = 90
 
@@ -54,23 +39,12 @@ class AccessLinkError(RuntimeError):
     pass
 
 
-class TokenStore:
-    """The token response on disk, readable by the owner only."""
+class TokenStore(Protocol):
+    """Where a client keeps its token, including every renewal."""
 
-    def __init__(self, path: Path = TOKEN_FILE) -> None:
-        self.path = path
+    def load(self) -> dict[str, Any] | None: ...
 
-    def load(self) -> dict[str, Any] | None:
-        if not self.path.exists():
-            return None
-        return json.loads(self.path.read_text(encoding="utf-8"))
-
-    def save(self, token: dict[str, Any]) -> None:
-        self.path.write_text(json.dumps(token, indent=2), encoding="utf-8")
-        self.path.chmod(0o600)
-
-    def __str__(self) -> str:
-        return str(self.path)
+    def save(self, token: dict[str, Any]) -> None: ...
 
 
 def _credentials() -> tuple[str, str]:
@@ -117,59 +91,10 @@ def _token_request(
     return token
 
 
-def _wait_for_code(redirect_uri: str, state: str) -> str:
-    """Serve the redirect URI once and return the authorization code it receives."""
-    target = urlparse(redirect_uri)
-    if target.scheme != "http" or target.hostname not in ("localhost", "127.0.0.1"):
-        raise AccessLinkError(f"redirect URI must be a local http:// URL, got {redirect_uri}")
-    result: dict[str, str] = {}
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 -- http.server naming
-            url = urlparse(self.path)
-            if url.path != target.path:
-                self.send_error(404)
-                return
-            params = {k: v[0] for k, v in parse_qs(url.query).items()}
-            if params.get("state") != state:
-                result["error"] = "state mismatch (possible CSRF), try again"
-            elif "error" in params:
-                result["error"] = params.get("error_description") or params["error"]
-            elif "code" in params:
-                result["code"] = params["code"]
-            else:
-                result["error"] = "no authorization code in the redirect"
-            ok = "code" in result
-            body = (
-                "<h1>Autorisation reçue</h1><p>Vous pouvez fermer cet onglet.</p>"
-                if ok
-                else f"<h1>Échec de l'autorisation</h1><p>{html.escape(result['error'])}</p>"
-            )
-            self.send_response(200 if ok else 400)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(body.encode("utf-8"))
-
-        def log_message(self, *args: object) -> None:
-            pass
-
-    server = http.server.HTTPServer((target.hostname, target.port or 80), Handler)
-    server.timeout = 1
-    deadline = time.monotonic() + AUTHORIZE_TIMEOUT_SECONDS
-    try:
-        while not result and time.monotonic() < deadline:
-            server.handle_request()
-    finally:
-        server.server_close()
-    if "code" not in result:
-        raise AccessLinkError(result.get("error", "timed out waiting for the authorization"))
-    return result["code"]
-
-
-def authorize(store: TokenStore, redirect_uri: str, open_browser: bool = True) -> dict[str, Any]:
-    client_id, client_secret = _credentials()
-    state = secrets.token_urlsafe(24)
-    url = AUTHORIZE_URL + "?" + urlencode(
+def authorization_url(redirect_uri: str, state: str) -> str:
+    """Polar's consent page, which comes back to redirect_uri with a code and `state`."""
+    client_id, _ = _credentials()
+    return AUTHORIZE_URL + "?" + urlencode(
         {
             "response_type": "code",
             "client_id": client_id,
@@ -178,30 +103,41 @@ def authorize(store: TokenStore, redirect_uri: str, open_browser: bool = True) -
             "state": state,
         }
     )
-    print(f"Open this URL to grant access (it should open by itself):\n\n  {url}\n")
-    if open_browser:
-        webbrowser.open(url)
-    code = _wait_for_code(redirect_uri, state)
-    token = _token_request(
+
+
+def exchange_code(code: str, redirect_uri: str) -> dict[str, Any]:
+    """The token for an authorization code; redirect_uri must be the one the code was asked with."""
+    client_id, client_secret = _credentials()
+    return _token_request(
         client_id,
         client_secret,
         {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri},
     )
-    store.save(token)
-    return token
+
+
+def polar_user_id(token: dict[str, Any]) -> str:
+    """The Polar account a token belongs to: the `sub` of its access token, a JWT.
+
+    Read without checking the signature, which is fine for a token that came
+    straight from Polar's token endpoint over TLS.
+    """
+    try:
+        payload = token["access_token"].split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return str(claims["sub"])
+    except (KeyError, IndexError, ValueError) as exc:
+        raise AccessLinkError(f"cannot read the Polar user id from the access token: {exc!r}") from None
 
 
 class AccessLinkClient:
     """Authenticated v4 client that renews its access token as needed."""
 
-    def __init__(self, store: TokenStore | None = None) -> None:
-        self.store = store or TokenStore()
+    def __init__(self, store: TokenStore) -> None:
+        self.store = store
         self._client_id, self._client_secret = _credentials()
         token = self.store.load()
         if not token:
-            raise AccessLinkError(
-                f"no token in {self.store} -- run `python -m training.polar_token authorize`"
-            )
+            raise AccessLinkError(f"no token in {self.store} -- connect Polar first")
         self._token = token
         self._session = requests.Session()
 
@@ -335,46 +271,3 @@ def _extract_sessions(payload: Any) -> list[dict[str, Any]]:
             return []
     raise AccessLinkError(f"unexpected list response shape: {str(payload)[:300]}")
 
-
-def main(argv: list[str] | None = None, store: TokenStore | None = None) -> int:
-    """The CLI; `store` replaces the token file (training.polar_token uses the database)."""
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = parser.add_subparsers(dest="command", required=True)
-    auth = sub.add_parser("authorize", help="grant access in the browser and save the token")
-    auth.add_argument("--no-browser", action="store_true", help="only print the URL")
-    check = sub.add_parser("check", help="list recent sessions with the saved token")
-    check.add_argument("--days", type=int, default=30)
-    args = parser.parse_args(argv)
-
-    logging.basicConfig(level=logging.INFO, format="%(levelname)-7s %(message)s")
-    load_dotenv(PROJECT_ROOT / ".env")
-    redirect_uri = os.environ.get("POLAR_REDIRECT_URI", DEFAULT_REDIRECT_URI)
-    store = store or TokenStore()
-
-    try:
-        if args.command == "authorize":
-            token = authorize(store, redirect_uri, open_browser=not args.no_browser)
-            print(
-                f"Token saved to {store} "
-                f"(expires in {int(token.get('expires_in', 0)) // 3600} h, "
-                f"refresh token: {'yes' if token.get('refresh_token') else 'NO'})."
-            )
-        else:
-            today = dt.date.today()
-            sessions = AccessLinkClient(store).training_sessions(
-                today - dt.timedelta(days=args.days), today + dt.timedelta(days=1)
-            )
-            print(f"{len(sessions)} sessions in the last {args.days} days")
-            if sessions:
-                print("most recent, raw:")
-                print(json.dumps(sessions[-1], indent=2, ensure_ascii=False)[:1500])
-    except AccessLinkError as exc:
-        logging.error("%s", exc)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

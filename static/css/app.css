@@ -210,7 +210,38 @@ main { padding: 0 1.5rem 2rem; }
   color: #fff;
   cursor: pointer;
 }
-.login button:hover { background: #245bd0; }
+.login button:hover, .login .button:hover { background: #245bd0; }
+.login .hint { font-size: 0.75rem; }
+.login-alt { margin: 1.1rem 0 0; font-size: 0.85rem; color: var(--muted); }
+.login-alt a { color: var(--accent); }
+.login form.login-alt { display: block; }
+.login .login-alt button.link {
+  margin: 0;
+  padding: 0;
+  background: none;
+  font-weight: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+}
+.login .login-alt button.link:hover { background: none; }
+
+/* ---- connecting Polar, importing the history ---- */
+.polar-setup { width: min(28rem, 100% - 2rem); }
+.polar-setup p { margin: 0 0 1rem; }
+.polar-setup .login-error { margin-bottom: 0.9rem; }
+.login .button {
+  display: block;
+  padding: 0.5rem;
+  border-radius: 6px;
+  background: var(--accent);
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+  color: #fff;
+}
+.polar-setup progress { width: 100%; height: 0.6rem; accent-color: var(--accent); }
+.import-status { min-height: 1.5em; font-size: 0.85rem; color: var(--muted); }
+.import-status.failed { color: #b42318; }
 .login-error {
   margin: 0;
   padding: 0.5rem 0.7rem;

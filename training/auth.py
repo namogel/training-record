@@ -14,6 +14,10 @@ Online guessing is throttled on the failures of the last WINDOW: from one IP
 (MAX_FAILURES_PER_USER), for guessing spread over many addresses. Throttled
 requests are refused before any password check and are not recorded, so an
 attacker cannot keep the lock closed by hammering it.
+
+Anyone can create an account on the signup page, but only one per IP address
+per SIGNUP_WINDOW. An IPv6 client usually holds a whole /64, so the limit
+applies to that network rather than to the address.
 """
 
 from __future__ import annotations
@@ -21,7 +25,9 @@ from __future__ import annotations
 import datetime as dt
 import getpass
 import hashlib
+import ipaddress
 import math
+import re
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -37,6 +43,9 @@ MAX_FAILURES_PER_USER = 20
 HISTORY = dt.timedelta(days=30)  # how long attempts are kept
 MIN_PASSWORD_LENGTH = 12
 MAX_USERNAME_LENGTH = 150
+SIGNUP_WINDOW = dt.timedelta(days=1)
+# For the signup page; accounts made with add-user may use any name.
+USERNAME_PATTERN = re.compile(rf"[a-z0-9][a-z0-9._@-]{{2,{MAX_USERNAME_LENGTH - 1}}}")
 
 hasher = PasswordHasher()
 # Checked when the username is unknown, so the answer takes as long as for a
@@ -45,11 +54,15 @@ _DUMMY_HASH = hasher.hash("no such user")
 
 
 class Throttled(Exception):
-    """Too many recent failures; retry_after is in seconds."""
+    """Too many recent failures, or a signup too soon; retry_after is in seconds."""
 
     def __init__(self, retry_after: int) -> None:
-        super().__init__(f"too many failed logins, retry in {retry_after} s")
+        super().__init__(f"throttled, retry in {retry_after} s")
         self.retry_after = retry_after
+
+
+class UsernameTaken(ValueError):
+    pass
 
 
 @dataclass(kw_only=True)
@@ -137,13 +150,17 @@ def _wait(conn: sqlite3.Connection, moment: dt.datetime, column: str, value: str
     return max(math.ceil((row["attempted_at"] + WINDOW - moment).total_seconds()), 1)
 
 
-def set_password(conn: sqlite3.Connection, username: str, password: str, *, create: bool) -> None:
+def _new_hash(username: str, password: str) -> str:
     if len(password) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"the password needs at least {MIN_PASSWORD_LENGTH} characters")
-    username = normalize(username)
     if not username:
         raise ValueError("empty username")
-    password_hash = hasher.hash(password)
+    return hasher.hash(password)
+
+
+def set_password(conn: sqlite3.Connection, username: str, password: str, *, create: bool) -> None:
+    username = normalize(username)
+    password_hash = _new_hash(username, password)
     if create:
         conn.execute(
             "INSERT INTO app_user (username, password_hash, created_at) VALUES (?, ?, ?)",
@@ -153,6 +170,64 @@ def set_password(conn: sqlite3.Connection, username: str, password: str, *, crea
         "UPDATE app_user SET password_hash = ? WHERE username = ?", (password_hash, username)
     ).rowcount == 0:
         raise ValueError(f"no user named {username!r}")
+
+
+def signup_key(ip: str) -> str:
+    """What the signup limit counts: the address, or its /64 for IPv6."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if address.version == 4:
+        return str(address)
+    if address.ipv4_mapped:  # ::ffff:1.2.3.4, an IPv4 client
+        return str(address.ipv4_mapped)
+    return str(ipaddress.ip_network(f"{address}/64", strict=False))
+
+
+def signup_wait(conn: sqlite3.Connection, ip: str) -> int:
+    """Seconds until this IP may create an account; 0 if it may now."""
+    moment = now()
+    row = conn.execute(
+        "SELECT max(signed_up_at) AS latest FROM signup WHERE ip = ? AND signed_up_at > ?",
+        (signup_key(ip), moment - SIGNUP_WINDOW),
+    ).fetchone()
+    if row["latest"] is None:
+        return 0
+    # An aggregate: SQLite returns the stored text, not a converted timestamp.
+    latest = dt.datetime.fromisoformat(row["latest"])
+    return max(math.ceil((latest + SIGNUP_WINDOW - moment).total_seconds()), 1)
+
+
+def register(conn: sqlite3.Connection, username: str, password: str, ip: str) -> User:
+    """Create an account from the signup page.
+
+    Raises Throttled when the IP already made one within SIGNUP_WINDOW,
+    UsernameTaken, or ValueError for a name or password that is not allowed.
+    Only accounts actually created count against the limit.
+    """
+    username = normalize(username)
+    if not USERNAME_PATTERN.fullmatch(username):
+        raise ValueError(f"username not allowed: {username!r}")
+    # Checked before the costly hash, then again with the write lock held,
+    # so that parallel requests cannot all get through.
+    if wait := signup_wait(conn, ip):
+        raise Throttled(wait)
+    password_hash = _new_hash(username, password)
+    with transaction(conn):
+        if wait := signup_wait(conn, ip):
+            raise Throttled(wait)
+        moment = now()
+        try:
+            conn.execute(
+                "INSERT INTO app_user (username, password_hash, created_at) VALUES (?, ?, ?)",
+                (username, password_hash, moment),
+            )
+        except sqlite3.IntegrityError:
+            raise UsernameTaken(username) from None
+        conn.execute("DELETE FROM signup WHERE signed_up_at < ?", (moment - SIGNUP_WINDOW,))
+        conn.execute("INSERT INTO signup (ip, signed_up_at) VALUES (?, ?)", (signup_key(ip), moment))
+    return get_user(conn, username=username)
 
 
 def main(argv: list[str] | None = None) -> None:

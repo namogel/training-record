@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Créer un compte · Journal d'entraînement</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="login-page">
+<main class="login">
+  <h1>Créer un compte</h1>
+  <form method="post">
+    {% if error %}<p class="login-error" role="alert">{{ error }}</p>{% endif %}
+    <label>Identifiant
+      <input name="username" value="{{ username }}" autocomplete="username" autocapitalize="none"
+             spellcheck="false" required minlength="3" maxlength="150" autofocus>
+    </label>
+    <label>Mot de passe <span class="hint">(12 caractères au moins)</span>
+      <input name="password" type="password" autocomplete="new-password" required minlength="12">
+    </label>
+    <label>Mot de passe, à nouveau
+      <input name="password2" type="password" autocomplete="new-password" required minlength="12">
+    </label>
+    <button type="submit">Créer le compte</button>
+  </form>
+  <p class="login-alt">Vous avez déjà un compte ? <a href="/login">Se connecter</a></p>
+</main>
+</body>
+</html>

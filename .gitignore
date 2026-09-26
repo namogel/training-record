@@ -1,7 +1,6 @@
 __pycache__/
 *.py[cod]
 .env
-.polar_token*.json
 *.sqlite3
 /data/
 /staticfiles/

@@ -8,6 +8,9 @@ primary_region = "cdg"
   # Fly's proxy puts the visitor's address here; the login throttle counts by it.
   TRAINING_CLIENT_IP_HEADER = "Fly-Client-IP"
   TRAINING_SECURE_COOKIE = "1"
+  # Where Polar sends users back after they connect their account: also to be
+  # set as a redirect URL of the client at https://admin.polaraccesslink.com.
+  TRAINING_POLAR_REDIRECT_URI = "https://training-stats.fly.dev/polar/callback"
   TZ = "Europe/Paris"
 
 # The database lives here and survives deploys and restarts. A volume belongs

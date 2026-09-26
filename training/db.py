@@ -12,6 +12,7 @@ the Fly volume) becomes the live database.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import sqlite3
 import sys
@@ -92,7 +93,63 @@ def now() -> dt.datetime:
 
 def init() -> None:
     with connect() as conn:
+        _add_session_owner(conn)
         conn.executescript(SCHEMA.read_text())
+        _move_polar_token(conn)
+
+
+# --- From one user to several ---
+# A database from before signups had sessions without owner and one Polar
+# token for the whole app: both go to its only user.
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _only_user(conn: sqlite3.Connection, what: str) -> int:
+    ids = [row["id"] for row in conn.execute("SELECT id FROM app_user")]
+    if len(ids) != 1:
+        sys.exit(
+            f"error: {what} must go to the only user, but there are {len(ids)} users."
+            " Create exactly one (python -m training.auth add-user NAME), then init again."
+        )
+    return ids[0]
+
+
+def _add_session_owner(conn: sqlite3.Connection) -> None:
+    columns = _columns(conn, "training_trainingsession")
+    if not columns or "user_id" in columns:  # a new database, or already done
+        return
+    with transaction(conn):
+        conn.execute(
+            "ALTER TABLE training_trainingsession"
+            " ADD COLUMN user_id INTEGER REFERENCES app_user (id) ON DELETE CASCADE"
+        )
+        if conn.execute("SELECT 1 FROM training_trainingsession LIMIT 1").fetchone():
+            owner = _only_user(conn, "the existing sessions")
+            conn.execute("UPDATE training_trainingsession SET user_id = ?", (owner,))
+
+
+def _move_polar_token(conn: sqlite3.Connection) -> None:
+    """The old single-row polar_token table becomes the only user's polar_account.
+
+    Their history is already imported, so imported_from is NULL.
+    """
+    if not _columns(conn, "polar_token"):
+        return
+    from polar.accesslink import polar_user_id  # only here: polar is otherwise a layer above
+
+    with transaction(conn):
+        row = conn.execute("SELECT token, updated_at FROM polar_token").fetchone()
+        if row:
+            owner = _only_user(conn, "the Polar token")
+            conn.execute(
+                "INSERT INTO polar_account (user_id, polar_user_id, token, imported_from, updated_at)"
+                " VALUES (?, ?, ?, NULL, ?)",
+                (owner, polar_user_id(json.loads(row["token"])), row["token"], row["updated_at"]),
+            )
+        conn.execute("DROP TABLE polar_token")
 
 
 def backup(target: Path) -> None:

@@ -1,5 +1,9 @@
 """The session explorer: one static page and the JSON it loads, behind a login.
 
+Anyone may sign up (one account per IP a day, see auth). Each user then
+connects their Polar account and waits for their history to import (the
+/polar pages) before they get to the explorer, which shows their sessions only.
+
     python -m training.web                            # http://localhost:8000
     flask --app training.web run --port 8000 --debug  # with reloading
 """
@@ -9,16 +13,19 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import os
+import secrets
 from urllib.parse import urlencode
 
-from flask import Flask, redirect, render_template, request, session
+from flask import Flask, g, redirect, render_template, request, session, url_for
 
+from polar import accesslink
 from polar.accesslink import AccessLinkError
 
 from . import auth
 from .db import PROJECT_ROOT, connect
 from .models import TrainingSession, sessions, sport_label
-from .sync import sync
+from .polar_token import DbTokenStore, PolarAccountTaken
+from .sync import EARLIEST, import_step, sync
 
 # Here rather than under __main__, so the sync's progress also shows in gunicorn's logs.
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -46,7 +53,14 @@ app.config.update(
     PERMANENT_SESSION_LIFETIME=dt.timedelta(days=30),
 )
 
-PUBLIC_ENDPOINTS = {"login", "static"}
+PUBLIC_ENDPOINTS = {"login", "signup", "static"}
+# Open to a logged-in user whose Polar history is not in yet.
+POLAR_SETUP_ENDPOINTS = {"polar_setup", "polar_connect", "polar_callback", "polar_import", "logout"}
+
+# Where Polar sends the user back after the consent page. It must be one of the
+# client's redirect URLs at admin.polaraccesslink.com. Unset (local runs), it is
+# this app's own callback URL as the browser reached it.
+POLAR_REDIRECT_URI = os.environ.get("TRAINING_POLAR_REDIRECT_URI")
 
 # Behind a proxy (Fly.io's), every request comes from the proxy: the client's
 # address is in a header the proxy sets. Only read when configured, since
@@ -67,14 +81,19 @@ def check_request():
         return {"message": "cross-site request refused"}, 403
     if request.endpoint in PUBLIC_ENDPOINTS or request.endpoint is None:  # None: a 404
         return None
-    if _session_user():
+    g.user = _session_user()
+    if g.user is None:
+        session.clear()
+        if request.path.startswith("/api/"):
+            return {"message": "login required"}, 401
+        # Back to the same view, filters included, once logged in.
+        target = request.full_path.rstrip("?")
+        return redirect("/login" if target == "/" else f"/login?{urlencode({'next': target})}")
+    if request.endpoint in POLAR_SETUP_ENDPOINTS or _polar_state(g.user.id)[0] == "ready":
         return None
-    session.clear()
     if request.path.startswith("/api/"):
-        return {"message": "login required"}, 401
-    # Back to the same view, filters included, once logged in.
-    target = request.full_path.rstrip("?")
-    return redirect("/login" if target == "/" else f"/login?{urlencode({'next': target})}")
+        return {"message": "connect Polar first"}, 409
+    return redirect(url_for("polar_setup"))
 
 
 def _session_user() -> auth.User | None:
@@ -84,6 +103,23 @@ def _session_user() -> auth.User | None:
     with connect() as conn:
         user = auth.get_user(conn, id=user_id)
     return user if user and session.get("token") == user.session_token else None
+
+
+def _polar_state(user_id: int) -> tuple[str, dt.date | None]:
+    """"unlinked" (no Polar yet), "importing" (the history is coming in) or
+    "ready", and how far back the import has got."""
+    with connect() as conn:
+        row = conn.execute("SELECT imported_from FROM polar_account WHERE user_id = ?", (user_id,)).fetchone()
+    if row is None:
+        return "unlinked", None
+    return ("importing" if row["imported_from"] else "ready"), row["imported_from"]
+
+
+def _log_in(user: auth.User) -> None:
+    session.clear()  # nothing from before the login carries over
+    session.permanent = True
+    session["user_id"] = user.id
+    session["token"] = user.session_token
 
 
 def _next_url() -> str:
@@ -111,17 +147,133 @@ def login():
     if user is None:
         error = "Identifiant ou mot de passe incorrect."
         return render_template("login.html", username=username, error=error), 401
-    session.clear()  # nothing from before the login carries over
-    session.permanent = True
-    session["user_id"] = user.id
-    session["token"] = user.session_token
+    _log_in(user)
     return redirect(_next_url())
+
+
+@app.route("/signup", methods=["GET", "POST"])
+def signup():
+    if request.method == "GET":
+        return render_template("signup.html", username="", error=None)
+    username = request.form.get("username", "")
+    password = request.form.get("password", "")
+
+    def refuse(error: str, status: int = 400, headers: dict | None = None):
+        return render_template("signup.html", username=username, error=error), status, headers or {}
+
+    if not auth.USERNAME_PATTERN.fullmatch(auth.normalize(username)):
+        return refuse(
+            "L'identifiant doit faire de 3 à 150 caractères : lettres sans accent,"
+            " chiffres et . _ @ -, en commençant par une lettre ou un chiffre."
+        )
+    if len(password) < auth.MIN_PASSWORD_LENGTH:
+        return refuse(f"Le mot de passe doit faire au moins {auth.MIN_PASSWORD_LENGTH} caractères.")
+    if request.form.get("password2") != password:
+        return refuse("Les deux mots de passe diffèrent.")
+    try:
+        with connect() as conn:
+            user = auth.register(conn, username, password, _client_ip())
+    except auth.Throttled as exc:
+        hours = -(-exc.retry_after // 3600)
+        error = f"Un compte a déjà été créé depuis votre connexion aujourd'hui. Réessayez dans {hours} h."
+        return refuse(error, 429, {"Retry-After": str(exc.retry_after)})
+    except auth.UsernameTaken:
+        return refuse("Cet identifiant est déjà pris.", 409)
+    logger.info("new user %s", user.username)
+    _log_in(user)
+    return redirect(url_for("polar_setup"))
 
 
 @app.post("/logout")
 def logout():
     session.clear()
     return redirect("/login")
+
+
+# --- Connecting Polar ---
+
+
+@app.get("/polar")
+def polar_setup():
+    """Connect Polar, then import the history, with the page driving polar_import."""
+    return _polar_page()
+
+
+def _polar_page(error: str | None = None, status: int = 200):
+    state, imported_from = _polar_state(g.user.id)
+    if state == "ready":  # also for an old callback URL opened again
+        return redirect("/")
+    page = render_template(
+        "polar.html",
+        state=state,
+        error=error,
+        username=g.user.username,
+        imported_from=imported_from and imported_from.isoformat(),
+        earliest=EARLIEST.isoformat(),
+        today=dt.date.today().isoformat(),
+    )
+    return page, status
+
+
+def _polar_redirect_uri() -> str:
+    return POLAR_REDIRECT_URI or url_for("polar_callback", _external=True)
+
+
+@app.get("/polar/connect")
+def polar_connect():
+    """To Polar's consent page, which comes back to polar_callback."""
+    session["polar_state"] = secrets.token_urlsafe(24)
+    try:
+        url = accesslink.authorization_url(_polar_redirect_uri(), session["polar_state"])
+    except AccessLinkError as exc:  # the app has no Polar client configured
+        logger.error("Polar connect: %s", exc)
+        return _polar_page("La connexion à Polar n'est pas configurée sur ce serveur.", 500)
+    return redirect(url)
+
+
+@app.get("/polar/callback")
+def polar_callback():
+    # The state proves the user started this from polar_connect: without it,
+    # someone could link their own Polar account to the user's.
+    expected = session.pop("polar_state", None)
+    if not expected or not secrets.compare_digest(request.args.get("state", ""), expected):
+        return _polar_page("La demande d'autorisation a expiré. Recommencez.", 400)
+    if "code" not in request.args:
+        # e.g. access_denied, when the user declines on Polar's page
+        logger.info("Polar connect declined by %s: %s", g.user.username, request.args.get("error"))
+        return _polar_page("Polar n'a pas donné l'accès. Recommencez pour autoriser la lecture de vos séances.", 400)
+    try:
+        DbTokenStore(g.user.id).save(accesslink.exchange_code(request.args["code"], _polar_redirect_uri()))
+    except PolarAccountTaken:
+        return _polar_page("Ce compte Polar est déjà relié à un autre utilisateur.", 409)
+    except AccessLinkError as exc:
+        logger.warning("Polar connect failed for %s: %s", g.user.username, exc)
+        return _polar_page("Polar a refusé la connexion. Réessayez dans un moment.", 502)
+    logger.info("%s connected Polar", g.user.username)
+    return redirect(url_for("polar_setup"))
+
+
+def _log_for(user: auth.User):
+    """The sync's progress lines, in the logs with whose sync it is."""
+    return lambda line: logger.info("%s: %s", user.username, line)
+
+
+@app.post("/api/polar/import")
+def polar_import():
+    """One step of the history import (sync.import_step): the page calls it until done."""
+    try:
+        with connect() as conn:
+            imported_from = import_step(conn, g.user.id, report=_log_for(g.user))
+    except AccessLinkError as exc:
+        logger.warning("Polar import failed for %s: %s", g.user.username, exc)
+        return {"message": str(exc)}, 502
+    except Exception as exc:
+        logger.exception("Polar import failed for %s", g.user.username)
+        return {"message": str(exc)}, 502
+    return {"imported_from": imported_from.isoformat() if imported_from else None}
+
+
+# --- The explorer ---
 
 
 @app.get("/")
@@ -168,12 +320,13 @@ def session_data():
     filters locally instead of asking the server on every change.
     """
     with connect() as conn:
-        rows = sessions(conn)
+        rows = sessions(conn, "user_id = ?", (g.user.id,))
         places = conn.execute(
             "SELECT id, city, departement, latitude, longitude FROM training_place"
-            " WHERE id IN (SELECT place_id FROM training_trainingsession)"
+            " WHERE id IN (SELECT place_id FROM training_trainingsession WHERE user_id = ?)",
+            (g.user.id,),
         ).fetchall()
-        sports = [s for (s,) in conn.execute("SELECT DISTINCT sport FROM training_trainingsession")]
+        sports = {s.sport for s in rows}
     return {
         "sessions": [_session_row(s) for s in rows],
         "places": {
@@ -195,7 +348,7 @@ def sync_polar():
     since = dt.date.today() - dt.timedelta(days=SYNC_DAYS)
     try:
         with connect() as conn:
-            summary = sync(conn, since, report=logger.info)
+            summary = sync(conn, g.user.id, since, report=_log_for(g.user))
     except AccessLinkError as exc:  # Polar said no: token, maintenance, API error
         logger.warning("Polar sync failed: %s", exc)
         return {"message": str(exc)}, 502

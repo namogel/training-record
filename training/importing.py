@@ -48,14 +48,14 @@ def model_values(fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def find_by_start(
-    conn: sqlite3.Connection, started_at: dt.datetime, *, unlinked: bool = False
+    conn: sqlite3.Connection, user_id: int, started_at: dt.datetime, *, unlinked: bool = False
 ) -> TrainingSession | None:
-    """The session starting at this instant; with `unlinked`, only among rows
-    not yet linked to an AccessLink session."""
-    where = "started_at BETWEEN ? AND ?"
+    """The user's session starting at this instant; with `unlinked`, only among
+    rows not yet linked to an AccessLink session."""
+    where = "user_id = ? AND started_at BETWEEN ? AND ?"
     if unlinked:
         where += " AND accesslink_id IS NULL"
-    found = sessions(conn, where, (started_at - START_TOLERANCE, started_at + START_TOLERANCE))
+    found = sessions(conn, where, (user_id, started_at - START_TOLERANCE, started_at + START_TOLERANCE))
     return min(found, key=lambda s: s.id, default=None)
 
 

@@ -27,6 +27,10 @@ CREATE INDEX IF NOT EXISTS training_place_departement ON training_place (departe
 
 CREATE TABLE IF NOT EXISTS training_trainingsession (
     id INTEGER PRIMARY KEY,
+    -- NOT NULL in effect: the code always sets it. Declared nullable because
+    -- databases from before there were several users gained it by ALTER TABLE.
+    user_id INTEGER REFERENCES app_user (id) ON DELETE CASCADE,
+    -- Globally unique: a Polar account links to one user only (polar_account).
     polar_id TEXT UNIQUE,
     accesslink_id TEXT UNIQUE,
     exercise_id TEXT NOT NULL DEFAULT '',
@@ -59,15 +63,23 @@ CREATE TABLE IF NOT EXISTS training_trainingsession (
     created_at timestamp NOT NULL,
     updated_at timestamp NOT NULL
 );
+CREATE INDEX IF NOT EXISTS training_session_user ON training_trainingsession (user_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS training_session_started_at ON training_trainingsession (started_at);
 CREATE INDEX IF NOT EXISTS training_session_local_date ON training_trainingsession (local_date);
 CREATE INDEX IF NOT EXISTS training_session_sport ON training_trainingsession (sport, started_at DESC);
 CREATE INDEX IF NOT EXISTS training_session_place ON training_trainingsession (place_id);
 
--- The AccessLink token response as JSON: one row, rewritten at each refresh.
-CREATE TABLE IF NOT EXISTS polar_token (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    token TEXT NOT NULL,
+-- Each user's link to Polar AccessLink. No row: the user has not connected
+-- Polar yet, and the app only shows them how to.
+CREATE TABLE IF NOT EXISTS polar_account (
+    user_id INTEGER PRIMARY KEY REFERENCES app_user (id) ON DELETE CASCADE,
+    -- The token's subject: the same Polar account cannot be linked twice.
+    polar_user_id TEXT NOT NULL UNIQUE,
+    token TEXT NOT NULL,  -- the token response as JSON, rewritten at each refresh
+    -- The history import goes backwards from the day Polar was connected, a
+    -- chunk at a time: every session from this day on is in. NULL once the
+    -- whole history is, which is when the user gets to the explorer.
+    imported_from date,
     updated_at timestamp NOT NULL
 );
 
@@ -91,3 +103,11 @@ CREATE TABLE IF NOT EXISTS login_attempt (
 );
 CREATE INDEX IF NOT EXISTS login_attempt_ip ON login_attempt (ip, attempted_at);
 CREATE INDEX IF NOT EXISTS login_attempt_username ON login_attempt (username, attempted_at);
+
+-- Accounts created on the signup page, for the per-IP limit (auth.SIGNUP_WINDOW).
+CREATE TABLE IF NOT EXISTS signup (
+    id INTEGER PRIMARY KEY,
+    ip TEXT NOT NULL,
+    signed_up_at timestamp NOT NULL
+);
+CREATE INDEX IF NOT EXISTS signup_ip ON signup (ip, signed_up_at);
