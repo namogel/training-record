@@ -402,6 +402,8 @@ main { padding: 0 1.5rem 2rem; }
 .cal-day.cal-out { opacity: 0.4; }
 /* ...unless they belong to the selected month, which filters on them too. */
 .cal-day.cal-out.in-month { opacity: 1; }
+/* Days still to come this year. */
+.cal-day.cal-future .cal-num { opacity: 0.45; }
 .cal-day {
   display: flex;
   flex-direction: column;

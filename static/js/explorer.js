@@ -277,10 +277,11 @@
     return Math.floor(days / 7) + 1;
   }
 
-  /* Every year from `first` to today, oldest on top, in one scrolling grid.
-   * Each week is one row, filed under the month (and year) its Monday falls
-   * in, so a week straddling two months or years appears once; its days from
-   * the neighbouring month are greyed out. */
+  /* Every year from `first` to the end of this one, oldest on top, in one
+   * scrolling grid; the days still to come are faded. Each week is one row,
+   * filed under the month (and year) its Monday falls in, so a week
+   * straddling two months or years appears once; its days from the
+   * neighbouring month are greyed out. */
   function buildCalendar(cal, data) {
     cal.replaceChildren();
     const head = node('div', 'cal-weekdays');
@@ -289,9 +290,9 @@
     cal.append(head);
 
     const start = new Date(data.first, 0, 1);
-    const today = parseDay(data.today);
+    const end = new Date(parseDay(data.today).getFullYear(), 11, 31);
     let yearBlock = null, block = null, blockKey = '';
-    for (let monday = mondayOf(start); monday <= today;
+    for (let monday = mondayOf(start); monday <= end;
          monday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 7)) {
       // The very first week can start in December of the year before.
       const anchor = monday < start ? start : monday;
@@ -341,6 +342,7 @@
             + sessions.map((s) => s.label).join(', ');
         }
         if (iso === data.today) cell.classList.add('today');
+        else if (iso > data.today) cell.classList.add('cal-future');
         row.append(cell);
       }
       block.append(row);
@@ -407,7 +409,13 @@
    * start, anything else a third of the way down. Null with nothing picked,
    * or, when `onlyIfHidden`, if it is already in view. */
   function selectionTop(cal, onlyIfHidden) {
-    const target = cal.querySelector('.cal-year.selected, .cal-week.selected, .cal-month.selected, .cal-day.selected');
+    return scrollTopFor(cal, cal.querySelector('.cal-year.selected, .cal-week.selected, .cal-month.selected, .cal-day.selected'), onlyIfHidden);
+  }
+
+  // How far to scroll the calendar to show this week a third of the way down.
+  const todayTop = (cal) => scrollTopFor(cal, cal.querySelector('.cal-day.today')?.closest('.cal-week'), false);
+
+  function scrollTopFor(cal, target, onlyIfHidden) {
     if (!target) return null;
     const top = calendarTop(cal), bottom = cal.getBoundingClientRect().bottom;
     const place = target.getBoundingClientRect();
@@ -1413,8 +1421,13 @@
           }
           paintSelection(cal, f);
           if (first) {
-            // Open on the picked period, or on today at the bottom.
-            this.scrollCalendar(selectionTop(cal, false) ?? cal.scrollHeight, false);
+            // Open on the picked period, or on this week when nothing or only
+            // this year is picked. Never above this year's start, early in
+            // January, or the year in view would move the filter to last year.
+            const selected = selectionTop(cal, false);
+            const thisYear = !periodRange(f) || Number(f.year) === Number(this.today.slice(0, 4));
+            const top = thisYear ? Math.max(todayTop(cal) ?? 0, f.year ? selected : 0) : selected;
+            this.scrollCalendar(top ?? cal.scrollHeight, false);
           } else if (revealSelection) {
             // Picked on the chart or a year button: animate to it if hidden.
             const top = selectionTop(cal, true);
