@@ -23,6 +23,7 @@ import datetime as dt
 import sqlite3
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from polar.accesslink import (
@@ -45,6 +46,16 @@ DEFAULT_OVERLAP_DAYS = 7  # re-read recent days: late uploads and edits in Flow
 SPEED_STAT = "STATISTICS_TYPE_SPEED"
 
 
+@dataclass(frozen=True)
+class SyncResult:
+    summary: str  # the line reported at the end
+    fetched: int  # sessions Polar listed
+    new: int  # of which were not stored yet, under any id
+
+    def __str__(self) -> str:
+        return self.summary
+
+
 def sync(
     conn: sqlite3.Connection,
     user_id: int,
@@ -54,12 +65,12 @@ def sync(
     dry_run: bool = False,
     geocode: bool = True,
     report: Callable[[str], Any] = print,
-) -> str:
+) -> SyncResult:
     """Sync the user's sessions from `since` (default: a week before the latest
     one stored) to `until`, excluded (default: up to today).
 
-    Progress goes to `report`; returns the summary line. Raises AccessLinkError
-    when Polar refuses (token, maintenance, API error).
+    Progress goes to `report`; returns the summary line and counts. Raises
+    AccessLinkError when Polar refuses (token, maintenance, API error).
     """
     return PolarSync(conn, user_id, report).run(since, until, dry_run=dry_run, geocode=geocode)
 
@@ -98,7 +109,7 @@ class PolarSync:
         self._client = AccessLinkClient(DbTokenStore(user_id))
         self._stats_by_day: dict[dt.date, dict[str, dict[str, Any]]] = {}
 
-    def run(self, since: dt.date | None, until: dt.date | None, *, dry_run: bool, geocode: bool) -> str:
+    def run(self, since: dt.date | None, until: dt.date | None, *, dry_run: bool, geocode: bool) -> SyncResult:
         catalog = sports_catalog(self._client)
         since = since or self._default_since()
         until = until or dt.date.today() + dt.timedelta(days=1)
@@ -121,7 +132,7 @@ class PolarSync:
             f"{counts['unchanged']} unchanged, {counts['geocoded']} geocoded"
         )
         self.report(summary)
-        return summary
+        return SyncResult(summary, len(payloads), counts["new"])
 
     def _default_since(self) -> dt.date:
         latest = self.conn.execute(

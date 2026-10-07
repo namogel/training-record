@@ -968,19 +968,28 @@
           dataVersion += 1;
         },
 
-        /* The past week from Polar, then the whole dataset again, keeping the
-         * filters. What is new is told from the session ids before and after. */
+        /* The past week from Polar, then the week before and so on while the
+         * server finds only new sessions there, then the whole dataset again,
+         * keeping the filters. What is new is told from the session ids before
+         * and after. */
         async syncPolar() {
           this.syncing = true;
           this.sync = { message: '', failed: false };
+          const before = new Set(all.map((s) => s.id));
           try {
-            const response = await fetch(urls.sync, { method: 'POST' });
-            if (response.status === 401) return toLogin();
-            if (!response.ok) {
+            let until = null;
+            do {
+              const response = await fetch(urls.sync, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ until }),
+              });
+              if (response.status === 401) return toLogin();
               const body = await response.json().catch(() => ({}));
-              throw new Error(body.message || `HTTP ${response.status}`);
-            }
-            const before = new Set(all.map((s) => s.id));
+              if (!response.ok) throw new Error(body.message || `HTTP ${response.status}`);
+              until = body.next;
+              if (until) this.sync.message = `Recherche des séances avant le ${parseDay(until).toLocaleDateString('fr-FR')}…`;
+            } while (until);
             await this.load();
             const added = all.filter((s) => !before.has(s.id)).length;
             this.sync.message = added > 1 ? `${added} nouvelles séances`

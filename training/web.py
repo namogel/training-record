@@ -32,7 +32,7 @@ from .sync import EARLIEST, import_step, sync
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-SYNC_DAYS = 7  # how far back the page's sync button looks
+SYNC_DAYS = 7  # how far back each step of the page's sync button looks
 
 app = Flask(
     __name__, static_folder=PROJECT_ROOT / "static", template_folder=PROJECT_ROOT / "templates"
@@ -366,24 +366,38 @@ def session_route_data(session_id: int):
     return {"segments": segments}
 
 
+def _parse_date(value) -> dt.date | None:
+    """A past ISO date from the page, or None for anything else."""
+    try:
+        day = dt.date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return day if day <= dt.date.today() else None
+
+
 @app.post("/api/sync-polar")
 def sync_polar():
-    """The page's "Synchro Polar" button: the regular AccessLink sync over the past week.
+    """One step of the page's "Synchro Polar" button: the AccessLink sync over a week.
 
-    Runs in the request, which takes a few seconds for a week of sessions. The
-    page then reloads session_data and works out what is new itself.
+    The first step covers the past week, up to today. When every session it
+    found was new, the sync may have missed more: `next` then gives the
+    `until` for the page to sync the week before, and so on until a week
+    holds a session already stored, or none at all. Each step takes a few
+    seconds; the page then reloads session_data and works out what is new.
     """
-    since = dt.date.today() - dt.timedelta(days=SYNC_DAYS)
+    until = _parse_date((request.get_json(silent=True) or {}).get("until"))
+    since = max((until or dt.date.today()) - dt.timedelta(days=SYNC_DAYS), EARLIEST)
     try:
         with connect() as conn:
-            summary = sync(conn, g.user.id, since, report=_log_for(g.user))
+            result = sync(conn, g.user.id, since, until, report=_log_for(g.user))
     except AccessLinkError as exc:  # Polar said no: token, maintenance, API error
         logger.warning("Polar sync failed: %s", exc)
         return {"message": str(exc)}, 502
     except Exception as exc:  # anything else is a bug or the network: keep the trace
         logger.exception("Polar sync failed")
         return {"message": str(exc)}, 502
-    return {"message": summary}
+    more = result.fetched and result.new == result.fetched and since > EARLIEST
+    return {"message": result.summary, "next": since.isoformat() if more else None}
 
 
 if __name__ == "__main__":
