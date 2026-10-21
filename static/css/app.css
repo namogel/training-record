@@ -446,13 +446,15 @@ main { padding: 0 1.5rem 2rem; }
 /* ---- layout ---- */
 .layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 38%);
+  /* --map-width / --map-height: set when the map's edges are dragged. */
+  grid-template-columns: minmax(0, 1fr) var(--map-width, minmax(320px, 38%));
   gap: 1.25rem;
   align-items: start;
 }
 @media (max-width: 1000px) {
   .layout { grid-template-columns: 1fr; }
-  #map { height: 340px !important; }
+  #map { height: var(--map-height, 340px); }
+  .map-resize[data-resize="x"], .map-resize[data-resize="xy"] { display: none; }
 }
 
 .panel {
@@ -559,11 +561,45 @@ th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sor
 [x-cloak] { display: none !important; }
 
 #map {
-  height: 72vh;
+  height: var(--map-height, 72vh);
   border-radius: var(--radius);
   border: 1px solid var(--line);
   z-index: 0;
 }
+
+/* Grips along the map's left and bottom borders, and their corner. */
+.map-resize {
+  position: absolute;
+  z-index: 1001; /* above the route bar too */
+  touch-action: none;
+}
+.map-resize[data-resize="x"] { top: 0; bottom: 8px; left: -5px; width: 10px; cursor: ew-resize; }
+.map-resize[data-resize="y"] { left: 8px; right: 0; bottom: -5px; height: 10px; cursor: ns-resize; }
+.map-resize[data-resize="xy"] { left: -6px; bottom: -6px; width: 16px; height: 16px; cursor: nesw-resize; }
+.map-resize::after {
+  content: "";
+  position: absolute;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.map-resize[data-resize="x"]::after { top: 0; bottom: 0; left: 4px; width: 3px; }
+.map-resize[data-resize="y"]::after { left: 0; right: 0; top: 4px; height: 3px; }
+.map-resize:hover::after, .map-resize.dragging::after { opacity: 1; }
+/* While dragging: no text selection, and the cursor stays even off the grip. */
+body.resizing-map { user-select: none; }
+body.resizing-map[data-resize="x"] { cursor: ew-resize; }
+body.resizing-map[data-resize="y"] { cursor: ns-resize; }
+body.resizing-map[data-resize="xy"] { cursor: nesw-resize; }
+
+.map-wrap:fullscreen { background: var(--bg); }
+.map-wrap:fullscreen #map { height: 100%; border: 0; border-radius: 0; }
+.map-wrap:fullscreen .map-resize { display: none; }
+.map-fullscreen { display: flex !important; align-items: center; justify-content: center; color: var(--ink) !important; }
+.map-fullscreen svg { width: 16px; height: 16px; }
+.map-fullscreen .exit, .map-wrap:fullscreen .map-fullscreen .enter { display: none; }
+.map-wrap:fullscreen .map-fullscreen .exit { display: block; }
 .leaflet-container { border-radius: var(--radius); font: inherit; }
 .mapbox-logo {
   display: block;

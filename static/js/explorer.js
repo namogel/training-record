@@ -774,7 +774,106 @@
     Object.values(basemaps)[0].addTo(map);
     L.control.layers(basemaps, null, { position: 'topright' }).addTo(map);
     if (mapboxToken) new MapboxLogo().addTo(map);
+    new FullscreenControl().addTo(map);
     return map;
+  }
+
+  /* Under the zoom buttons. Fullscreens the map's wrapper rather than the map,
+   * so the bar of the route on show comes along. */
+  const FullscreenControl = L.Control.extend({
+    options: { position: 'topleft' },
+    onAdd(map) {
+      const bar = node('div', 'leaflet-bar');
+      const button = node('a', 'map-fullscreen');
+      button.href = '#';
+      button.setAttribute('role', 'button');
+      button.title = 'Plein écran';
+      button.setAttribute('aria-label', 'Plein écran');
+      const svg = (cls, d) => `<svg class="${cls}" viewBox="0 0 16 16" fill="none" stroke="currentColor"`
+        + ` stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="${d}"/></svg>`;
+      button.innerHTML = svg('enter', 'M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4')
+        + svg('exit', 'M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4');
+      L.DomEvent.disableClickPropagation(bar);
+      L.DomEvent.on(button, 'click', (e) => {
+        L.DomEvent.preventDefault(e);
+        const wrap = map.getContainer().parentElement;
+        if (document.fullscreenElement) document.exitFullscreen();
+        else wrap.requestFullscreen?.();
+      });
+      document.addEventListener('fullscreenchange', () => {
+        const label = document.fullscreenElement ? 'Quitter le plein écran' : 'Plein écran';
+        button.title = label;
+        button.setAttribute('aria-label', label);
+      });
+      bar.append(button);
+      return bar;
+    },
+  });
+
+  /* The map's size, as its edges were last dragged to; kept per browser. */
+  const MAP_SIZE_KEY = 'training.mapSize';
+
+  function applyMapSize(layout, size) {
+    // Never so wide that the list beside it gets squeezed out.
+    if (size.width) layout.style.setProperty('--map-width', `minmax(320px, min(${size.width}px, calc(100% - 360px)))`);
+    else layout.style.removeProperty('--map-width');
+    if (size.height) layout.style.setProperty('--map-height', `${size.height}px`);
+    else layout.style.removeProperty('--map-height');
+  }
+
+  /* Drag the grips on the map's left and bottom borders to resize it;
+   * a double-click on one goes back to the default size. */
+  function makeMapResizable(wrap, layout) {
+    let size = {};
+    try { size = JSON.parse(localStorage.getItem(MAP_SIZE_KEY)) || {}; } catch { /* default size */ }
+    applyMapSize(layout, size);
+    const save = () => {
+      try { localStorage.setItem(MAP_SIZE_KEY, JSON.stringify(size)); } catch { /* not kept */ }
+    };
+
+    wrap.querySelectorAll('.map-resize').forEach((grip) => {
+      const axis = grip.dataset.resize;
+      grip.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);
+        grip.classList.add('dragging');
+        document.body.classList.add('resizing-map');
+        document.body.dataset.resize = axis;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const startWidth = wrap.offsetWidth;
+        const startHeight = wrap.querySelector('#map').offsetHeight;
+        const onMove = (ev) => {
+          if (axis.includes('x')) {
+            const max = layout.clientWidth - 360;
+            size.width = Math.round(Math.min(max, Math.max(320, startWidth + startX - ev.clientX)));
+          }
+          if (axis.includes('y')) {
+            size.height = Math.round(Math.min(window.innerHeight * 1.5, Math.max(200, startHeight + ev.clientY - startY)));
+          }
+          applyMapSize(layout, size);
+        };
+        const onUp = () => {
+          grip.removeEventListener('pointermove', onMove);
+          grip.removeEventListener('pointerup', onUp);
+          grip.removeEventListener('pointercancel', onUp);
+          grip.classList.remove('dragging');
+          document.body.classList.remove('resizing-map');
+          delete document.body.dataset.resize;
+          save();
+        };
+        grip.addEventListener('pointermove', onMove);
+        grip.addEventListener('pointerup', onUp);
+        grip.addEventListener('pointercancel', onUp);
+      });
+      grip.addEventListener('dblclick', () => {
+        if (axis.includes('x')) delete size.width;
+        if (axis.includes('y')) delete size.height;
+        applyMapSize(layout, size);
+        save();
+      });
+    });
   }
 
   /* Scroll the list to the sessions recorded at a given place, and mark them. */
@@ -921,6 +1020,18 @@
             if (!suppressMove && !this.route) this.filters.bbox = this.viewport();
           });
           routeLayer = L.featureGroup().addTo(map);
+          makeMapResizable(this.$refs.mapWrap, this.$refs.mapWrap.closest('.layout'));
+          // Resized by its grips or fullscreened: Leaflet only follows the
+          // window by itself. A bigger map shows more but filters the same area.
+          let sizing = false;
+          new ResizeObserver(() => {
+            if (sizing) return;
+            sizing = true;
+            requestAnimationFrame(() => {
+              sizing = false;
+              this.moveMap(() => map.invalidateSize({ animate: false }));
+            });
+          }).observe(this.$refs.map);
           document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape' && this.route) this.closeRoute();
           });

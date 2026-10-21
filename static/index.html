@@ -190,8 +190,13 @@
         </table>
       </div>
     </div>
-    <div class="map-wrap">
+    <div class="map-wrap" x-ref="mapWrap">
       <div id="map" x-ref="map"></div>
+      <!-- Drag the left edge, the bottom edge or their corner to resize the map;
+           double-click one to go back to the default size. -->
+      <div class="map-resize" data-resize="x" title="Glisser pour élargir la carte"></div>
+      <div class="map-resize" data-resize="y" title="Glisser pour agrandir la carte"></div>
+      <div class="map-resize" data-resize="xy" title="Glisser pour redimensionner la carte"></div>
       <!-- Over the map while it shows one session's route instead of the dots. -->
       <div class="route-bar" x-show="route" x-cloak role="status">
         <span class="route-title" x-text="route && route.title"></span>
