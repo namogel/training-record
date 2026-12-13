@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Carte de chaleur · Journal d'entraînement</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="/static/css/heatmap.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body class="heat-page">
+<div class="heat-app" x-data="heatmap({ data: '/api/heatmap.json', fetch: '/api/heatmap/fetch' })">
+<header class="app-header">
+  <h1>Journal d'entraînement</h1>
+  <nav class="app-nav" aria-label="Pages">
+    <a href="/">Séances</a>
+    <a href="/heatmap" aria-current="page">Carte de chaleur</a>
+  </nav>
+  <div class="sync">
+    <span class="sync-status" :class="{ failed: loader.failed }" x-text="loader.message" role="status"></span>
+    <button type="button" x-show="loader.failed" x-cloak @click="fetchMissing()">Reprendre</button>
+  </div>
+  <form method="post" action="/logout"><button type="submit" class="logout">Se déconnecter</button></form>
+</header>
+
+<section class="heat-filters">
+  <div class="heat-sports" role="group" aria-label="Sports">
+    <button type="button" class="chip" :aria-pressed="String(!filters.sports.length)"
+            @click="filters.sports = []">Tous les sports <b x-text="totalCount()"></b></button>
+    <template x-for="s in sportChips()" :key="s.code">
+      <button type="button" class="chip" :aria-pressed="String(filters.sports.includes(s.code))"
+              @click="toggleSport(s.code)"><span x-text="s.label"></span> <b x-text="s.count"></b></button>
+    </template>
+  </div>
+
+  <div class="heat-dates">
+    <label>Du <input type="date" x-model="filters.from" :max="filters.to || today"></label>
+    <label>au <input type="date" x-model="filters.to" :min="filters.from" :max="today"></label>
+    <div class="heat-years" role="group" aria-label="Années">
+      <template x-for="y in years()" :key="y">
+        <button type="button" class="chip" x-text="y" :aria-pressed="String(isYear(y))"
+                :title="isYear(y) ? 'Retirer le filtre ' + y : 'Seulement ' + y" @click="pickYear(y)"></button>
+      </template>
+      <button type="button" class="chip" x-show="filters.from || filters.to" @click="clearDates()">Toutes les dates</button>
+    </div>
+  </div>
+</section>
+
+<div class="heat-map-wrap">
+  <div id="heat-map" x-ref="map"></div>
+  <div class="heat-legend" x-show="ready" x-cloak>
+    <span x-text="shownLabel()"></span>
+    <div class="heat-scale">
+      <span>1</span><i class="heat-ramp"></i><span x-text="maxCount > 1 ? maxCount + ' passages' : '1 passage'"></span>
+    </div>
+    <div class="heat-fits">
+      <button type="button" class="heat-fit" @click="fit(true)" title="Là où sont la plupart des circuits">Zone principale</button>
+      <button type="button" class="heat-fit" @click="fit()" title="Tous les circuits affichés">Tout voir</button>
+    </div>
+  </div>
+  <p class="heat-empty" x-show="!ready || error" x-text="error || 'Chargement des circuits…'"></p>
+</div>
+</div>
+<script src="/static/js/heatmap.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.4/dist/cdn.min.js"></script>
+</body>
+</html>

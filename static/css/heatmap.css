@@ -1,0 +1,92 @@
+/* The heatmap page: header, one bar of filters, and the map in the rest of the screen. */
+.heat-page { height: 100vh; overflow: hidden; }
+.heat-app { display: flex; flex-direction: column; height: 100%; }
+
+.heat-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1.5rem;
+  padding: 0 1.5rem 0.75rem;
+}
+.heat-sports, .heat-years, .heat-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.heat-dates { gap: 0.6rem; }
+.heat-dates label { display: flex; align-items: center; gap: 0.35rem; color: var(--muted); }
+.heat-dates input {
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font: inherit;
+  color: var(--ink);
+}
+
+.chip {
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--ink);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chip b { margin-left: 0.2rem; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chip:hover { border-color: var(--accent); }
+.chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.chip[aria-pressed="true"] b { color: var(--accent); }
+
+.heat-map-wrap { position: relative; flex: 1; min-height: 0; margin: 0 1.5rem 1.5rem; }
+#heat-map { height: 100%; border: 1px solid var(--line); border-radius: var(--radius); }
+.heat-map-wrap:fullscreen { margin: 0; }
+.heat-map-wrap:fullscreen #heat-map { border: 0; border-radius: 0; }
+.heat-map-wrap:fullscreen .map-fullscreen .enter { display: none; }
+.heat-map-wrap:fullscreen .map-fullscreen .exit { display: block; }
+
+.heat-canvas { position: absolute; pointer-events: none; }
+
+.heat-legend {
+  position: absolute;
+  left: 0.75rem;
+  bottom: 1.6rem;
+  z-index: 500;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  font-size: 0.8rem;
+}
+.heat-scale { display: flex; align-items: center; gap: 0.4rem; color: var(--muted); }
+.heat-ramp {
+  width: 9rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  /* Same stops as RAMP in heatmap.js. */
+  background: linear-gradient(90deg, #1d4ed8, #06b6d4 35%, #facc15 60%, #f97316 80%, #dc2626);
+}
+.heat-fits { display: flex; gap: 0.9rem; }
+.heat-fit {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}
+.heat-fit:hover { text-decoration: underline; }
+
+.heat-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 500;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: var(--muted);
+  pointer-events: none;
+}

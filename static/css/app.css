@@ -153,6 +153,15 @@ main { padding: 0 1.5rem 2rem; }
   padding: 0.9rem 1.5rem;
 }
 .app-header h1 { margin: 0; font-size: 1.15rem; font-weight: 650; }
+.app-nav { display: flex; gap: 0.25rem; }
+.app-nav a {
+  padding: 0.3rem 0.7rem;
+  border-radius: 6px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.app-nav a:hover { color: var(--accent); }
+.app-nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .sync { display: flex; align-items: center; gap: 0.75rem; margin-left: auto; }
 .sync-status { font-size: 0.82rem; color: var(--muted); }
 .sync-status.failed { color: #b42318; }

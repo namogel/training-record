@@ -18,6 +18,10 @@
      })">
 <header class="app-header">
   <h1>Journal d'entraînement</h1>
+  <nav class="app-nav" aria-label="Pages">
+    <a href="/" aria-current="page">Séances</a>
+    <a href="/heatmap">Carte de chaleur</a>
+  </nav>
   <div class="sync">
     <span class="sync-status" :class="{ failed: sync.failed }" x-text="sync.message" role="status"></span>
     <button type="button" @click="syncPolar()" :disabled="syncing || !ready"

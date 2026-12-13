@@ -121,3 +121,12 @@ CREATE TABLE IF NOT EXISTS training_route (
     segments TEXT NOT NULL,
     fetched_at timestamp NOT NULL
 );
+
+-- Each route simplified for the heatmap page (routes.heatmap_routes): built
+-- from training_route the first time the page needs it, and again when the
+-- route is fetched anew, which fetched_at, the route's, tells.
+CREATE TABLE IF NOT EXISTS training_route_heatmap (
+    session_id INTEGER PRIMARY KEY REFERENCES training_route (session_id) ON DELETE CASCADE,
+    lines TEXT NOT NULL,  -- JSON: one encoded polyline (precision 5) per segment
+    fetched_at timestamp NOT NULL
+);
