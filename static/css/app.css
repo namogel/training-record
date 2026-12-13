@@ -605,6 +605,9 @@ body.resizing-map[data-resize="xy"] { cursor: nesw-resize; }
 .map-wrap:fullscreen { background: var(--bg); }
 .map-wrap:fullscreen #map { height: 100%; border: 0; border-radius: 0; }
 .map-wrap:fullscreen .map-resize { display: none; }
+.route-arrow { pointer-events: none; }
+.route-arrow svg { display: block; width: 18px; height: 18px; fill: none; stroke: #1b3f8f;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .map-fullscreen { display: flex !important; align-items: center; justify-content: center; color: var(--ink) !important; }
 .map-fullscreen svg { width: 16px; height: 16px; }
 .map-fullscreen .exit, .map-wrap:fullscreen .map-fullscreen .enter { display: none; }

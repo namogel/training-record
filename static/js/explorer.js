@@ -778,6 +778,64 @@
     return map;
   }
 
+  /* Small chevrons on a route's line, pointing the way it was run. Spaced in
+   * screen pixels, so redrawn at each zoom, and only those in view are drawn. */
+  const RouteArrows = L.Layer.extend({
+    initialize(lines, spacing = 130) {
+      this._lines = lines;
+      this._spacing = spacing;
+      this._group = L.layerGroup();
+    },
+    onAdd(map) {
+      this._group.addTo(map);
+      map.on('moveend', this._draw, this);
+      this._draw();
+    },
+    onRemove(map) {
+      map.off('moveend', this._draw, this);
+      this._group.remove();
+    },
+    // Lets the feature group it sits in compute its bounds.
+    getBounds() { return L.latLngBounds(this._lines.flat()); },
+    _draw() {
+      const map = this._map;
+      this._group.clearLayers();
+      const zoom = map.getZoom();
+      const view = map.getPixelBounds().pad(0.1);
+      const icon = (angle) => L.divIcon({
+        className: 'route-arrow',
+        iconSize: [18, 18],
+        html: `<svg viewBox="0 0 18 18" style="transform: rotate(${angle}deg)" aria-hidden="true">`
+          + '<path d="M6 2.5 11.5 9 6 15.5"/></svg>',
+      });
+      this._lines.forEach((line) => {
+        const pts = line.map((ll) => map.project(ll, zoom));
+        const dist = [0];
+        for (let i = 1; i < pts.length; i++) dist.push(dist[i - 1] + pts[i].distanceTo(pts[i - 1]));
+        const total = dist[dist.length - 1];
+        let i = 0;
+        const at = (d) => { // the point d pixels along the line
+          d = Math.max(0, Math.min(total, d));
+          while (i > 0 && dist[i] > d) i--;
+          while (i < pts.length - 2 && dist[i + 1] < d) i++;
+          const span = dist[i + 1] - dist[i] || 1;
+          const t = (d - dist[i]) / span;
+          return pts[i].add(pts[i + 1].subtract(pts[i]).multiplyBy(t));
+        };
+        if (pts.length < 2 || total < this._spacing) return;
+        for (let d = this._spacing / 2; d < total - this._spacing / 4; d += this._spacing) {
+          const p = at(d);
+          if (!view.contains(p)) continue;
+          // Heading over a few pixels either side: a single GPS step is noisy.
+          const a = at(d - 6), b = at(d + 6);
+          const angle = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+          L.marker(map.unproject(p, zoom), { icon: icon(angle), interactive: false, keyboard: false })
+            .addTo(this._group);
+        }
+      });
+    },
+  });
+
   /* Under the zoom buttons. Fullscreens the map's wrapper rather than the map,
    * so the bar of the route on show comes along. */
   const FullscreenControl = L.Control.extend({
@@ -1646,6 +1704,7 @@
             L.polyline(line, { color: '#fff', weight: 7, opacity: 0.9 }).addTo(routeLayer);
             L.polyline(line, { color: '#2f6fed', weight: 4 }).addTo(routeLayer);
           });
+          new RouteArrows(lines).addTo(routeLayer);
           const first = lines[0][0];
           const lastLine = lines[lines.length - 1];
           const last = lastLine[lastLine.length - 1];
