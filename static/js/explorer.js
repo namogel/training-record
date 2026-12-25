@@ -278,10 +278,9 @@
   }
 
   /* Every year from `first` to the end of this one, oldest on top, in one
-   * scrolling grid; the days still to come are faded. Each week is one row,
-   * filed under the month (and year) its Monday falls in, so a week
-   * straddling two months or years appears once; its days from the
-   * neighbouring month are greyed out. */
+   * scrolling grid; the days still to come are faded. Each month holds its
+   * own days only: a week straddling two months has a row in both, with the
+   * same number and `data-week`, so picking either picks the whole week. */
   function buildCalendar(cal, data) {
     cal.replaceChildren();
     const head = node('div', 'cal-weekdays');
@@ -289,35 +288,30 @@
     WEEKDAYS.forEach((w) => head.append(node('span', '', w)));
     cal.append(head);
 
-    const start = new Date(data.first, 0, 1);
-    const end = new Date(parseDay(data.today).getFullYear(), 11, 31);
-    let yearBlock = null, block = null, blockKey = '';
-    for (let monday = mondayOf(start); monday <= end;
+    const lastYear = parseDay(data.today).getFullYear();
+    for (let y = data.first; y <= lastYear; y++) {
+      const yearBlock = node('div', 'cal-year');
+      yearBlock.dataset.year = y;
+      const name = node('button', 'cal-year-name', y);
+      name.type = 'button';
+      name.title = `Filtrer sur ${y}`;
+      yearBlock.append(name);
+      for (let m = 0; m < 12; m++) yearBlock.append(monthBlock(y, m, data));
+      cal.append(yearBlock);
+    }
+  }
+
+  function monthBlock(y, m, data) {
+    const block = node('div', 'cal-month');
+    block.dataset.month = `${y}-${pad(m + 1)}`;
+    const name = node('button', 'cal-month-name', MONTHS[m]);
+    name.type = 'button';
+    name.title = `Filtrer sur ${MONTHS[m].toLowerCase()} ${y}`;
+    block.append(name);
+
+    const end = new Date(y, m + 1, 0);
+    for (let monday = mondayOf(new Date(y, m, 1)); monday <= end;
          monday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 7)) {
-      // The very first week can start in December of the year before.
-      const anchor = monday < start ? start : monday;
-      const y = anchor.getFullYear(), m = anchor.getMonth();
-
-      if (!yearBlock || Number(yearBlock.dataset.year) !== y) {
-        yearBlock = node('div', 'cal-year');
-        yearBlock.dataset.year = y;
-        const name = node('button', 'cal-year-name', y);
-        name.type = 'button';
-        name.title = `Filtrer sur ${y}`;
-        yearBlock.append(name);
-        cal.append(yearBlock);
-      }
-      if (blockKey !== `${y}-${m}`) {
-        blockKey = `${y}-${m}`;
-        block = node('div', 'cal-month');
-        block.dataset.month = `${y}-${pad(m + 1)}`;
-        const name = node('button', 'cal-month-name', MONTHS[m]);
-        name.type = 'button';
-        name.title = `Filtrer sur ${MONTHS[m].toLowerCase()} ${y}`;
-        block.append(name);
-        yearBlock.append(block);
-      }
-
       const row = node('div', 'cal-week');
       row.dataset.week = isoDay(monday);
       const number = node('button', 'cal-weeknum', isoWeek(monday));
@@ -326,11 +320,14 @@
       row.append(number);
       for (let i = 0; i < 7; i++) {
         const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+        if (date.getMonth() !== m) {
+          row.append(node('span', 'cal-blank'));
+          continue;
+        }
         const iso = isoDay(date);
         const cell = node('span', 'cal-day');
         cell.dataset.date = iso;
         cell.append(node('span', 'cal-num', date.getDate()));
-        if (date.getFullYear() !== y || date.getMonth() !== m) cell.classList.add('cal-out');
         const sessions = data.days[iso] || [];
         if (sessions.length) {
           cell.classList.add('has');
@@ -347,6 +344,7 @@
       }
       block.append(row);
     }
+    return block;
   }
 
   // Where the scrolling area starts, below the sticky weekday header.
@@ -387,7 +385,7 @@
   }
 
   function paintSelection(cal, f) {
-    cal.querySelectorAll('.selected, .in-month').forEach((n) => n.classList.remove('selected', 'in-month'));
+    cal.querySelectorAll('.selected').forEach((n) => n.classList.remove('selected'));
     const range = periodRange(f);
     if (!range) return;
     const within = (value) => value >= range.from && value <= range.to;
@@ -398,8 +396,6 @@
     } else if (f.month) {
       cal.querySelectorAll('.cal-month')
         .forEach((n) => within(`${n.dataset.month}-01`) && n.classList.add('selected'));
-      // Day by day: a month's first days can sit in the previous month's block.
-      cal.querySelectorAll('.cal-day').forEach((n) => within(n.dataset.date) && n.classList.add('in-month'));
     } else {
       cal.querySelectorAll('.cal-week').forEach((n) => within(n.dataset.week) && n.classList.add('selected'));
     }
