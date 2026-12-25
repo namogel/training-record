@@ -32,13 +32,6 @@
                 @click="toggleSport(s.code)"><span x-text="s.label"></span> <b x-text="s.count"></b></button>
       </template>
     </div>
-    <label class="comp-order">Trier par
-      <select x-model="order">
-        <option value="date">date</option>
-        <option value="name">nom</option>
-        <option value="count">nombre de participations</option>
-      </select>
-    </label>
   </section>
 
   <p class="comp-count muted" x-show="ready && all.length" x-cloak x-text="countText()" role="status"></p>
@@ -50,9 +43,9 @@
       Aucune compétition pour l'instant. Marquez une séance comme compétition depuis
       son menu ⋮ dans <a href="/">la liste des séances</a>.
     </p>
-    <p class="empty" x-show="ready && all.length && !groups().length" x-cloak>Aucune compétition ne correspond à ces filtres.</p>
+    <p class="empty" x-show="ready && all.length && !kept().length" x-cloak>Aucune compétition ne correspond à ces filtres.</p>
 
-    <div class="table-wrap" x-show="groups().length" x-cloak>
+    <div class="table-wrap" x-show="kept().length" x-cloak>
       <table class="comp-table">
         <thead>
           <tr>
@@ -68,45 +61,43 @@
             <th>Résultats</th>
           </tr>
         </thead>
-        <!-- A body per competition, with a row per participation. -->
-        <template x-for="group in groups()" :key="group.key">
+        <!-- A body per year, under a row naming it. -->
+        <template x-for="group in years()" :key="group.year">
           <tbody>
-            <template x-for="(p, index) in group.participations" :key="p.id">
+            <tr class="comp-year"><th scope="rowgroup" colspan="10" x-text="group.year"></th></tr>
+            <template x-for="p in group.participations" :key="p.id">
               <tr>
-                <template x-if="index === 0">
-                  <th scope="rowgroup" class="comp-name" :rowspan="group.participations.length">
-                    <!-- Text, until its pen makes it an input, as in the explorer's popup. -->
-                    <template x-if="edit?.key !== group.key">
-                      <div class="comp-title">
-                        <template x-if="group.url">
-                          <a :href="group.url" target="_blank" rel="noopener noreferrer"
-                             title="Ouvrir le site de la compétition" x-text="group.name"></a>
-                        </template>
-                        <template x-if="!group.url">
-                          <span x-text="group.name || 'Sans nom'" :class="{ muted: !group.name }"></span>
-                        </template>
-                        <button type="button" class="field-pen" @click="startEdit(group)" title="Modifier le nom et le site web"
-                                :aria-label="`Modifier le nom et le site web : ${group.name || 'Sans nom'}`"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.3l2.4 2.4L5.4 13 2.5 13.5 3 10.6z"/></svg></button>
+                <th scope="row" class="comp-name">
+                  <!-- Text, until its pen makes it an input, as in the explorer's popup. -->
+                  <template x-if="edit?.id !== p.id">
+                    <div class="comp-title">
+                      <template x-if="p.url">
+                        <a :href="p.url" target="_blank" rel="noopener noreferrer"
+                           title="Ouvrir le site de la compétition" x-text="p.name"></a>
+                      </template>
+                      <template x-if="!p.url">
+                        <span x-text="p.name || 'Sans nom'" :class="{ muted: !p.name }"></span>
+                      </template>
+                      <button type="button" class="field-pen" @click="startEdit(p)" title="Modifier le nom et le site web"
+                              :aria-label="`Modifier le nom et le site web : ${p.name || 'Sans nom'}`"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.3l2.4 2.4L5.4 13 2.5 13.5 3 10.6z"/></svg></button>
+                    </div>
+                  </template>
+                  <template x-if="edit?.id === p.id">
+                    <form class="comp-edit" @submit.prevent="saveEdit()" @keydown.escape="if (!edit.busy) edit = null">
+                      <input type="text" id="comp-name-input" x-model="edit.name" maxlength="200" autocomplete="off"
+                             placeholder="Nom" aria-label="Nom de la compétition">
+                      <input type="text" inputmode="url" x-model="edit.url" maxlength="2000" autocomplete="off"
+                             placeholder="Site web : https://…" aria-label="Site web de la compétition">
+                      <p class="muted" x-show="edited().length > 1" x-text="`S'applique aux ${edited().length} participations.`"></p>
+                      <p class="muted" x-show="joined()" x-text="joined() && `Sera associée à « ${joined().name} ».`"></p>
+                      <p class="login-error" x-show="edit.error" x-text="edit.error" role="alert"></p>
+                      <div class="comp-edit-actions">
+                        <button type="submit" class="primary" :disabled="edit.busy || !edit.name.trim()">Enregistrer</button>
+                        <button type="button" @click="edit = null" :disabled="edit.busy">Annuler</button>
                       </div>
-                    </template>
-                    <template x-if="edit?.key === group.key">
-                      <form class="comp-edit" @submit.prevent="saveEdit()" @keydown.escape="if (!edit.busy) edit = null">
-                        <input type="text" id="comp-name-input" x-model="edit.name" maxlength="200" autocomplete="off"
-                               placeholder="Nom" aria-label="Nom de la compétition">
-                        <input type="text" inputmode="url" x-model="edit.url" maxlength="2000" autocomplete="off"
-                               placeholder="Site web : https://…" aria-label="Site web de la compétition">
-                        <p class="muted" x-show="joined()" x-text="joined() && `Sera regroupée avec « ${joined().name} ».`"></p>
-                        <p class="login-error" x-show="edit.error" x-text="edit.error" role="alert"></p>
-                        <div class="comp-edit-actions">
-                          <button type="submit" class="primary" :disabled="edit.busy || !edit.name.trim()">Enregistrer</button>
-                          <button type="button" @click="edit = null" :disabled="edit.busy">Annuler</button>
-                        </div>
-                      </form>
-                    </template>
-                    <small x-show="group.participations.length > 1"
-                           x-text="`${group.participations.length} participations`"></small>
-                  </th>
-                </template>
+                    </form>
+                  </template>
+                </th>
                 <td><a :href="`/?day=${p.date}`" title="Voir la séance dans la liste" x-text="p.show.date"></a></td>
                 <td class="comp-ranking" x-text="p.ranking || '—'"></td>
                 <td><span class="sport" :style="{ '--sport': p.color }" x-text="p.label"></span></td>

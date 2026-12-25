@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS competition (
 CREATE TABLE IF NOT EXISTS training_competition (
     session_id INTEGER PRIMARY KEY REFERENCES training_trainingsession (id) ON DELETE CASCADE,
     competition_id INTEGER REFERENCES competition (id) ON DELETE SET NULL,  -- NULL until named
-    ranking TEXT NOT NULL DEFAULT '',  -- free text, e.g. "12e / 340"
+    ranking TEXT NOT NULL DEFAULT '',  -- free text, e.g. "12/340"
     updated_at timestamp NOT NULL,
     -- The results, an image or a PDF; all NULL without one.
     file_name TEXT,

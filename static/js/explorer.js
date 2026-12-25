@@ -122,7 +122,8 @@
     };
   }
 
-  function compile(f) {
+  /* `isCompetition` tells whether a row's session is flagged as one. */
+  function compile(f, isCompetition) {
     const { from, to } = periodRange(f) || { from: '', to: '' };
 
     const sports = new Set(f.sports);
@@ -135,6 +136,7 @@
 
     return {
       hasBbox: !!box,
+      competition: (s) => !f.competition || isCompetition(s),
       period: (s) => !from || (s.date >= from && s.date <= to),
       // A triathlon's leg comes up when filtering on its sport, unless the
       // whole triathlon does too, or it would count twice.
@@ -1147,7 +1149,8 @@
         km, metres, hms,
         filters: null,
         results: {
-          sessions: [], rows: [], cards: [], totals: emptyTotals(), hiddenWithoutGps: 0, points: [],
+          sessions: [], rows: [], cards: [], totals: emptyTotals(), hiddenWithoutGps: 0,
+          competitionCount: 0, points: [],
           chart: { title: '', series: [] },
         },
 
@@ -1286,7 +1289,7 @@
           const ranges = {};
           for (const name in RANGES) ranges[name] = { min: null, max: null };
           return {
-            year: '', month: '', week: '', day: '', until: '', sports: [], bbox: '', order: '',
+            year: '', month: '', week: '', day: '', until: '', sports: [], competition: false, bbox: '', order: '',
             // The volume chart's x axis unit over one year, over all of them
             // and over a picked period, and what its bars measure.
             yearBy: 'week', allBy: 'month', periodBy: 'day', measure: 'duration',
@@ -1310,6 +1313,7 @@
           const valid = kind === 'month' ? /^\d{4}-\d{2}$/.test(until) : parseDay(until);
           if (kind && kind !== 'year' && valid && until > f[kind]) f.until = until;
           f.sports = q.getAll('sport').filter((s) => s in labels);
+          f.competition = q.get('competition') === '1';
           for (const name in RANGES) {
             // A positive number, or an open end. Zero was the old "no minimum".
             const read = (v) => (v !== null && Number(v) > 0 ? Number(v) : null);
@@ -1339,6 +1343,7 @@
           if (f.day) q.set('day', f.day);
           if (f.until) q.set('until', f.until);
           f.sports.forEach((s) => q.append('sport', s));
+          if (f.competition) q.set('competition', '1');
           for (const name in RANGES) {
             if (f[name].min != null) q.set(`${name}_min`, f[name].min);
             if (f[name].max != null) q.set(`${name}_max`, f[name].max);
@@ -1353,14 +1358,17 @@
         },
 
         refresh() {
-          const c = compile(this.filters);
+          const isCompetition = (s) => !!this.competitionOf(s);
+          const c = compile(this.filters, isCompetition);
           const sessions = [], sportPool = [], calendarPool = [], sliderPool = [];
-          let hiddenWithoutGps = 0;
+          let hiddenWithoutGps = 0, competitionCount = 0;
           // Each facet ignores its own filter: the cards every sport, the
           // calendar and the chart the picked period, the GPS notice the map
-          // viewport.
+          // viewport, the competitions' count whether only they are shown.
           for (const s of rows) {
             const period = c.period(s), sport = c.sport(s), ranges = c.ranges(s), bbox = c.bbox(s);
+            if (period && sport && ranges && bbox && isCompetition(s)) competitionCount++;
+            if (!c.competition(s)) continue;
             if (period && sport && ranges && bbox) sessions.push(s);
             if (period && ranges && bbox) sportPool.push(s);
             if (sport && ranges && bbox) calendarPool.push(s);
@@ -1378,6 +1386,7 @@
             cards: sportCards(sportPool, this.filters.sports, labels, series, sportGroups),
             totals: totalsOf(sportPool.filter((s) => !s.parent)), // a triathlon counts once
             hiddenWithoutGps,
+            competitionCount,
             points,
             chart: this.results.chart,
           };
@@ -1695,13 +1704,15 @@
           }, { once: true });
         },
 
-        /* The calendar only depends on the sport, range and map filters (and
-         * the data): the picked period just repaints it. Rebuilding on every
+        /* The calendar only depends on the sport, competition, range and map filters
+         * (and the data): the picked period just repaints it. Rebuilding on every
          * change would also reset it mid-scroll while the year follows along. */
         drawCalendar() {
           const cal = this.$refs.calendar;
           const f = this.filters;
-          const key = JSON.stringify([dataVersion, f.sports, f.bbox, ...Object.keys(RANGES).map((n) => f[n])]);
+          const key = JSON.stringify([dataVersion, f.sports, f.bbox,
+            f.competition && Object.keys(this.competitions), // flagging changes what it keeps
+            ...Object.keys(RANGES).map((n) => f[n])]);
           const first = calendarKey === null;
           if (key !== calendarKey) {
             calendarKey = key;
@@ -1816,6 +1827,7 @@
           const id = s.session ?? s.id;
           try {
             this.competitions[id] = await competitionApi(id, 'POST');
+            this.refresh();
           } catch (err) {
             alert(`La séance n'a pas pu être marquée comme compétition (${err.message}).`);
           }
@@ -1830,6 +1842,7 @@
           try {
             await competitionApi(id, 'DELETE');
             delete this.competitions[id];
+            this.refresh();
           } catch (err) {
             alert(`La compétition n'a pas pu être retirée (${err.message}).`);
           }

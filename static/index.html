@@ -158,6 +158,12 @@
 
   <div class="layout">
     <div class="panel">
+      <!-- Also there with the filter on and nothing left, to turn it off. -->
+      <div class="table-filters" x-show="ready && (filters.competition || Object.keys(competitions).length)" x-cloak>
+        <button type="button" class="chip" :aria-pressed="String(filters.competition)"
+                :title="filters.competition ? 'Afficher toutes les séances' : 'Afficher seulement les compétitions'"
+                @click="filters.competition = !filters.competition">Compétitions <b x-text="results.competitionCount"></b></button>
+      </div>
       <p class="notice" x-show="results.hiddenWithoutGps">
         <span x-text="gpsNotice()"></span>
         <button type="button" class="notice-action" @click="resetMap()">Désactiver le filtre carte</button>
@@ -322,7 +328,7 @@
         </template>
         <template x-if="details.editing.ranking">
           <input type="text" id="competition-ranking" x-model="details.ranking" maxlength="200"
-                 autocomplete="off" placeholder="12e / 340">
+                 autocomplete="off" placeholder="12/340">
         </template>
       </div>
 

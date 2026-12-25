@@ -1,6 +1,6 @@
-/* The competitions page: a bar of filters and one table, grouped by competition. */
+/* The competitions page: a bar of filters and one table, split by year. */
 .comp-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.25rem; }
-.comp-filters input, .comp-filters select {
+.comp-filters input {
   padding: 0.35rem 0.6rem;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -10,7 +10,6 @@
 }
 .comp-filters input { width: min(20rem, 100%); }
 .comp-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.comp-order { display: flex; align-items: center; gap: 0.4rem; margin-left: auto; color: var(--muted); }
 .comp-count { margin: 0.75rem 0 0.5rem; font-size: 0.85rem; }
 
 /* The page is only this table: it takes the height left, and its last column has
@@ -27,7 +26,8 @@ main .table-wrap { max-height: max(20rem, calc(100vh - 11rem)); }
   text-align: left;
   font-weight: 600;
 }
-.comp-name small { display: block; color: var(--muted); font-size: 0.78rem; font-weight: 400; }
+.comp-year, .comp-year:hover { background: var(--shade); }
+.comp-year th { padding: 0.45rem 0.75rem; border-bottom: 1px solid var(--line); text-align: left; font-weight: 650; }
 .comp-title { display: flex; align-items: flex-start; gap: 0.3rem; }
 .comp-title .field-pen { margin-block: -0.15rem; } /* no taller than the text */
 .comp-edit { display: grid; gap: 0.4rem; font-weight: 400; }

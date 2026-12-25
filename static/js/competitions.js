@@ -1,8 +1,8 @@
-/* Competitions: each one with every time it was done.
+/* Competitions: every participation, by year.
  *
  * Reads the explorer's data, which has every session and the details of those
  * flagged as competitions. Only the names and websites are edited here,
- * for every participation at once; the rest is in the explorer's popup.
+ * for every participation in the same one at once; the rest is in the explorer's popup.
  */
 (function () {
   'use strict';
@@ -72,12 +72,9 @@
     location.href = `/login?${new URLSearchParams({ next: location.pathname })}`;
   }
 
-  const ORDERS = {
-    date: (a, b) => b.participations[0].ts - a.participations[0].ts,
-    // Those without a name last.
-    name: (a, b) => !a.name - !b.name || collator.compare(a.name, b.name) || ORDERS.date(a, b),
-    count: (a, b) => b.participations.length - a.participations.length || ORDERS.date(a, b),
-  };
+  // What the participations in the same competition have in common. One without
+  // a name yet stands alone: nothing tells which others are the same.
+  const competitionKey = (p) => p.competition ?? `session-${p.id}`;
 
   window.competitions = (urls) => ({
     ready: false,
@@ -86,8 +83,7 @@
     sportChips: [],
     search: '',
     sports: [],
-    order: 'date',
-    // The competition being changed: { key: its group's, name, url, busy, error }.
+    // The competition being changed: { id: the row's session, key, name, url, busy, error }.
     edit: null,
 
     async init() {
@@ -115,23 +111,28 @@
       this.sports = this.sports.includes(code) ? this.sports.filter((s) => s !== code) : [...this.sports, code];
     },
 
-    /* The participations the filters keep, by competition. One without a name
-     * yet stands alone: nothing tells which others are the same. */
-    groups() {
+    // The participations the filters keep, newest first.
+    kept() {
       const words = plain(this.search).split(/\s+/);
-      const kept = this.all.filter((p) => (!this.sports.length || this.sports.includes(p.sport))
+      return this.all.filter((p) => (!this.sports.length || this.sports.includes(p.sport))
         && words.every((word) => plain(`${p.name} ${p.show.place}`).includes(word)));
-      return [...Map.groupBy(kept, (p) => p.competition ?? `session-${p.id}`)]
-        .map(([key, participations]) => ({
-          key, participations, name: participations[0].name, url: participations[0].url,
-        }))
-        .sort(ORDERS[this.order]);
+    },
+
+    // The same by year, the latest first.
+    years() {
+      return [...Map.groupBy(this.kept(), (p) => p.date.slice(0, 4))]
+        .map(([year, participations]) => ({ year, participations }));
     },
 
     /* ---------- changing a name and website ---------- */
-    startEdit(group) {
-      this.edit = { key: group.key, name: group.name, url: group.url, busy: false, error: '' };
+    startEdit(p) {
+      this.edit = { id: p.id, key: competitionKey(p), name: p.name, url: p.url, busy: false, error: '' };
       this.$nextTick(() => document.getElementById('comp-name-input').select()); // focuses it too
+    },
+
+    // The participations the change applies to.
+    edited() {
+      return this.edit ? this.all.filter((p) => competitionKey(p) === this.edit.key) : [];
     },
 
     // The other competition that already has the name typed.
@@ -144,7 +145,7 @@
       const { edit } = this;
       const name = edit.name.trim(), url = edit.url.trim();
       if (!name || edit.busy) return;
-      const rows = this.all.filter((p) => (p.competition ?? `session-${p.id}`) === edit.key);
+      const rows = this.edited();
       if (name === rows[0].name && url === rows[0].url) {
         this.edit = null;
         return;
@@ -170,9 +171,8 @@
     },
 
     countText() {
-      const groups = this.groups();
-      const participations = groups.reduce((n, g) => n + g.participations.length, 0);
-      return `${plural(groups.length, 'compétition')} · ${plural(participations, 'participation')}`;
+      const kept = this.kept();
+      return `${plural(new Set(kept.map(competitionKey)).size, 'compétition')} · ${plural(kept.length, 'participation')}`;
     },
   });
 })();
