@@ -12,7 +12,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body class="heat-page">
-<div class="heat-app" x-data="heatmap({ data: '/api/heatmap.json', fetch: '/api/heatmap/fetch' })">
+<div class="heat-app" x-data="heatmap({ data: '/api/heatmap.json' })">
 <header class="app-header">
   <h1>Journal d'entraînement</h1>
   <nav class="app-nav" aria-label="Pages">
@@ -20,10 +20,6 @@
     <a href="/competitions">Compétitions</a>
     <a href="/heatmap" aria-current="page">Carte de chaleur</a>
   </nav>
-  <div class="sync">
-    <span class="sync-status" :class="{ failed: loader.failed }" x-text="loader.message" role="status"></span>
-    <button type="button" x-show="loader.failed" x-cloak @click="fetchMissing()">Reprendre</button>
-  </div>
   <form method="post" action="/logout"><button type="submit" class="logout">Se déconnecter</button></form>
 </header>
 

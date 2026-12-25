@@ -1,15 +1,13 @@
 /* Heatmap: every route on one map, red where they pile up, blue where only one went.
  *
  * Loads every stored route once (encoded polylines), then filters by sport
- * and date in the browser. Routes not yet fetched from Polar are fetched a few
- * days at a time in the background, and drawn as they arrive.
+ * and date in the browser. The sync is what fetches them from Polar.
  */
 (function () {
   'use strict';
 
   const pad = (n) => String(n).padStart(2, '0');
   const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   /* ---------- routes ---------- */
 
@@ -289,7 +287,6 @@
       today: isoDay(new Date()),
       labels: {},
       filters: readUrl(),
-      loader: { message: '', failed: false, next: null },
       maxCount: 0,
       shown: 0,
       version: 0, // bumped when routes arrive, so the counts recompute
@@ -321,44 +318,6 @@
         map.invalidateSize(); // the layout may have settled since L.map()
         this.draw();
         this.fit(true);
-        if (data.missing) {
-          this.loader.message = `${data.missing} circuits à récupérer depuis Polar…`;
-          this.fetchMissing();
-        }
-      },
-
-      /* Polar gives routes one day per request: a step does a few days, and the
-       * page asks for the next until every day has been asked for. */
-      async fetchMissing() {
-        this.loader.failed = false;
-        for (;;) {
-          let result;
-          try {
-            const response = await fetch(urls.fetch, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ before: this.loader.next }),
-            });
-            result = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
-          } catch (exc) {
-            this.loader.failed = true;
-            this.loader.message = `Récupération des circuits interrompue : ${exc.message}`;
-            return;
-          }
-          if (result.routes.length) {
-            routes = routes.concat(result.routes.map(prepare));
-            this.version++;
-            this.draw();
-          }
-          this.loader.next = result.next;
-          if (!result.next) {
-            this.loader.message = '';
-            return;
-          }
-          this.loader.message = `Récupération des circuits depuis Polar… encore ${result.missing}`;
-          await sleep(400); // gentle on Polar's rate limit, shared by every user
-        }
       },
 
       inDates(r) {

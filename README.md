@@ -58,7 +58,7 @@ Both prompt for the password.
 
 | Command | What it does |
 | --- | --- |
-| `python -m training.sync` | Sync recent sessions (about a week) for everyone who connected Polar |
+| `python -m training.sync` | Sync recent sessions (about a week) and every missing route for everyone who connected Polar |
 | `python -m training.polar_token check NAME [--days N]` | Check that a user's stored token works by listing their recent sessions (default: 30 days) |
 | `python -m training.flow_ids NAME [--dry-run]` | Fill in missing Polar Flow ids, which the links to Flow need |
 

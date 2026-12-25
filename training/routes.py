@@ -1,9 +1,10 @@
-"""A session's GPS track, for the map.
+"""The sessions' GPS tracks, for the maps.
 
 AccessLink only gives routes through the session list with features=routes,
-which then accepts one day per request. A track is fetched the first time it
-is asked for and kept in training_route, thinned to what a map line needs:
-Polar records about a point a second.
+which then accepts one day per request. The sync fetches the tracks of the
+sessions it brings in (fetch_missing_routes) and keeps them in training_route,
+thinned to what a map line needs: Polar records about a point a second. One
+still missing when its session is opened is fetched then (session_route).
 """
 
 from __future__ import annotations
@@ -38,29 +39,40 @@ def session_route(conn: sqlite3.Connection, session: TrainingSession) -> Segment
     if row:
         return json.loads(row["segments"])
     segments = _fetch(session)
+    _store_route(conn, session.id, segments)
+    return segments
+
+
+def _store_route(conn: sqlite3.Connection, session_id: int, segments: Segments) -> dt.datetime:
+    """Keep the session's track; returns when it was fetched, now."""
+    fetched_at = now()
     conn.execute(
         "INSERT OR REPLACE INTO training_route (session_id, segments, fetched_at) VALUES (?, ?, ?)",
-        (session.id, json.dumps(segments, separators=(",", ":")), now()),
+        (session_id, json.dumps(segments, separators=(",", ":")), fetched_at),
     )
-    return segments
+    return fetched_at
 
 
 def _fetch(session: TrainingSession) -> Segments:
     if not session.accesslink_id:
         raise RouteNotFound(f"{session} is not linked to an AccessLink session")
     day = session.started_local.date()
-    payload = AccessLinkClient(DbTokenStore(session.user_id)).get(
+    for found in _with_routes(AccessLinkClient(DbTokenStore(session.user_id)), day):
+        if str(found["identifier"]["id"]) == session.accesslink_id:
+            return segments_of(found)
+    raise RouteNotFound(f"Polar has no session {session.accesslink_id} on {day}")
+
+
+def _with_routes(client: AccessLinkClient, day: dt.date) -> list[dict[str, Any]]:
+    """The day's sessions as Polar gives them, with their tracks."""
+    return _extract_sessions(client.get(
         "/training-sessions/list",
         **{
             "from": f"{day.isoformat()}T00:00:00",
             "to": f"{(day + dt.timedelta(days=1)).isoformat()}T00:00:00",
             "features": ["routes"],
         },
-    )
-    for found in _extract_sessions(payload):
-        if str(found["identifier"]["id"]) == session.accesslink_id:
-            return segments_of(found)
-    raise RouteNotFound(f"Polar has no session {session.accesslink_id} on {day}")
+    ))
 
 
 def segments_of(payload: dict[str, Any]) -> Segments:
@@ -109,7 +121,7 @@ def _distance_m(a, b) -> float:
 # --- The heatmap: every route at once ---
 
 HEATMAP_TOLERANCE_M = 4  # a heatmap line may stray this far from the recorded track
-FETCH_DAYS_PER_STEP = 10  # days fetched from Polar per fetch_missing_routes call
+
 
 def heatmap_routes(conn: sqlite3.Connection, user_id: int) -> list[dict[str, Any]]:
     """Every stored route of the user's, simplified and encoded for the heatmap."""
@@ -130,12 +142,10 @@ def heatmap_routes(conn: sqlite3.Connection, user_id: int) -> list[dict[str, Any
             ).fetchone()
             lines = _store_heatmap_lines(conn, row["session_id"], row["fetched_at"], json.loads(segments))
         if lines:
-            routes.append(_heatmap_route(row["session_id"], row["sport"], row["local_date"], lines))
+            routes.append({
+                "id": row["session_id"], "sport": row["sport"], "date": row["local_date"].isoformat(), "lines": lines,
+            })
     return routes
-
-
-def _heatmap_route(session_id: int, sport: str, day: dt.date, lines: list[str]) -> dict[str, Any]:
-    return {"id": session_id, "sport": sport, "date": day.isoformat(), "lines": lines}
 
 
 def _store_heatmap_lines(
@@ -151,56 +161,35 @@ def _store_heatmap_lines(
     return lines
 
 
-def missing_routes(conn: sqlite3.Connection, user_id: int, before: dt.date | None = None) -> list[sqlite3.Row]:
-    """The user's GPS sessions whose route was never fetched, most recent first."""
-    return conn.execute(
-        "SELECT id, accesslink_id, sport, local_date FROM training_trainingsession s"
+def fetch_missing_routes(
+    conn: sqlite3.Connection, user_id: int, client: AccessLinkClient, max_days: int | None = None
+) -> int:
+    """Fetch from Polar the routes the user's GPS sessions do not have yet,
+    ready for the heatmap; returns how many.
+
+    A request per day, for the `max_days` most recent days concerned, or all of
+    them. A session Polar does not return stays without a route, and is asked
+    for again next time.
+    """
+    wanted: dict[dt.date, dict[str, int]] = {}
+    for row in conn.execute(
+        "SELECT id, accesslink_id, local_date FROM training_trainingsession s"
         " WHERE user_id = ? AND latitude IS NOT NULL AND accesslink_id IS NOT NULL"
         " AND NOT EXISTS (SELECT 1 FROM training_route r WHERE r.session_id = s.id)"
-        " AND (? IS NULL OR local_date < ?) ORDER BY local_date DESC",
-        (user_id, before, before),
-    ).fetchall()
-
-
-def fetch_missing_routes(
-    conn: sqlite3.Connection, user_id: int, before: dt.date | None
-) -> tuple[list[dict[str, Any]], dt.date | None]:
-    """Fetch from Polar the routes of the next days (going back from `before`)
-    that have sessions without one: a request per day, as _fetch.
-
-    Returns the new routes, encoded as heatmap_routes does, and the `before`
-    of the next step, None once every day has been asked for. A session Polar
-    does not return is left without a route, and skipped by the next steps.
-    """
-    pending = missing_routes(conn, user_id, before)
-    days = sorted({row["local_date"] for row in pending}, reverse=True)[:FETCH_DAYS_PER_STEP]
-    client = AccessLinkClient(DbTokenStore(user_id))
-    found_routes = []
-    for day in days:
-        wanted = {row["accesslink_id"]: row for row in pending if row["local_date"] == day}
-        payload = client.get(
-            "/training-sessions/list",
-            **{
-                "from": f"{day.isoformat()}T00:00:00",
-                "to": f"{(day + dt.timedelta(days=1)).isoformat()}T00:00:00",
-                "features": ["routes"],
-            },
-        )
-        for found in _extract_sessions(payload):
-            row = wanted.get(str(found["identifier"]["id"]))
-            if row is None:
+        " ORDER BY local_date DESC",
+        (user_id,),
+    ).fetchall():
+        wanted.setdefault(row["local_date"], {})[row["accesslink_id"]] = row["id"]
+    fetched = 0
+    for day in list(wanted)[:max_days]:
+        for found in _with_routes(client, day):
+            session_id = wanted[day].get(str(found["identifier"]["id"]))
+            if session_id is None:
                 continue
             segments = segments_of(found)
-            fetched_at = now()
-            conn.execute(
-                "INSERT OR REPLACE INTO training_route (session_id, segments, fetched_at) VALUES (?, ?, ?)",
-                (row["id"], json.dumps(segments, separators=(",", ":")), fetched_at),
-            )
-            if segments:
-                lines = _store_heatmap_lines(conn, row["id"], fetched_at, segments)
-                found_routes.append(_heatmap_route(row["id"], row["sport"], day, lines))
-    more = len({row["local_date"] for row in pending}) > len(days)
-    return found_routes, days[-1] if more else None
+            _store_heatmap_lines(conn, session_id, _store_route(conn, session_id, segments), segments)
+            fetched += 1
+    return fetched
 
 
 def simplify(line: list[list[float]], tolerance_m: float) -> list[list[float]]:

@@ -14,6 +14,9 @@ Speed: the API's session list carries none. A single-sport session gets Polar's
 own figures from the per-day `statistics` feature (they exclude pauses, which
 matters for pool swims); a multisport session has no single Polar figure, so its
 average is distance over duration. Existing speeds are kept rather than refetched.
+
+Routes: each sync ends by fetching those still missing, whatever their date, so
+the maps find them stored. One that fails is left for the next sync.
 """
 
 from __future__ import annotations
@@ -26,9 +29,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import requests
+
 from polar.accesslink import (
     AccessLinkClient,
-    MAX_RANGE_DAYS,
     AccessLinkError,
     _extract_sessions,
     parse_session,
@@ -39,9 +43,13 @@ from training.db import connect, transaction
 from training.polar_token import DbTokenStore
 from training.importing import START_TOLERANCE, attach_place, find_by_start, model_values
 from training.models import TrainingSession, save_session, sessions
+from training.routes import fetch_missing_routes
 
 EARLIEST = dt.date(2010, 1, 1)
-IMPORT_CHUNK = dt.timedelta(days=MAX_RANGE_DAYS)  # one list request per import step
+# Days of routes fetched per sync, at a request each: the web app's must not run for long.
+ROUTE_DAYS = 45
+# At most the days of routes a sync fetches, so that each step gets all of its own.
+IMPORT_CHUNK = dt.timedelta(days=ROUTE_DAYS)
 DEFAULT_OVERLAP_DAYS = 7  # re-read recent days: late uploads and edits in Flow
 SPEED_STAT = "STATISTICS_TYPE_SPEED"
 
@@ -64,15 +72,19 @@ def sync(
     *,
     dry_run: bool = False,
     geocode: bool = True,
+    route_days: int | None = ROUTE_DAYS,
     report: Callable[[str], Any] = print,
 ) -> SyncResult:
     """Sync the user's sessions from `since` (default: a week before the latest
-    one stored) to `until`, excluded (default: up to today).
+    one stored) to `until`, excluded (default: up to today), then fetch the
+    missing routes of `route_days` days (None: all of them).
 
     Progress goes to `report`; returns the summary line and counts. Raises
     AccessLinkError when Polar refuses (token, maintenance, API error).
     """
-    return PolarSync(conn, user_id, report).run(since, until, dry_run=dry_run, geocode=geocode)
+    return PolarSync(conn, user_id, report).run(
+        since, until, dry_run=dry_run, geocode=geocode, route_days=route_days
+    )
 
 
 def import_step(conn: sqlite3.Connection, user_id: int, *, report: Callable[[str], Any] = print) -> dt.date | None:
@@ -109,7 +121,9 @@ class PolarSync:
         self._client = AccessLinkClient(DbTokenStore(user_id))
         self._stats_by_day: dict[dt.date, dict[str, dict[str, Any]]] = {}
 
-    def run(self, since: dt.date | None, until: dt.date | None, *, dry_run: bool, geocode: bool) -> SyncResult:
+    def run(
+        self, since: dt.date | None, until: dt.date | None, *, dry_run: bool, geocode: bool, route_days: int | None
+    ) -> SyncResult:
         catalog = sports_catalog(self._client)
         since = since or self._default_since()
         until = until or dt.date.today() + dt.timedelta(days=1)
@@ -131,8 +145,18 @@ class PolarSync:
             f"{counts['linked']} linked to existing rows, {counts['updated']} updated, "
             f"{counts['unchanged']} unchanged, {counts['geocoded']} geocoded"
         )
+        if not dry_run:
+            summary += f", {self._fetch_routes(route_days)} routes fetched"
         self.report(summary)
         return SyncResult(summary, len(payloads), counts["new"])
+
+    def _fetch_routes(self, max_days: int | None) -> int:
+        """The sessions are in by now: a failure here must not lose the sync."""
+        try:
+            return fetch_missing_routes(self.conn, self.user_id, self._client, max_days)
+        except (AccessLinkError, requests.RequestException) as exc:
+            self.report(f"  routes left for the next sync: {exc}")
+            return 0
 
     def _default_since(self) -> dt.date:
         latest = self.conn.execute(
@@ -255,6 +279,7 @@ def main(argv: list[str] | None = None) -> None:
                     EARLIEST if args.all else args.since,
                     dry_run=args.dry_run,
                     geocode=not args.no_geocode,
+                    route_days=None,
                 )
             except AccessLinkError as exc:
                 print(f"error: {exc}", file=sys.stderr)

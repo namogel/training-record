@@ -27,7 +27,7 @@ from . import auth, competitions
 from .db import PROJECT_ROOT, connect
 from .models import SPORT_GROUPS, TrainingSession, sessions, sport_label
 from .polar_token import DbTokenStore, PolarAccountTaken
-from .routes import RouteNotFound, fetch_missing_routes, heatmap_routes, leg_route, missing_routes, session_route
+from .routes import RouteNotFound, heatmap_routes, leg_route, session_route
 from .sync import EARLIEST, import_step, sync
 
 # Here rather than under __main__, so the sync's progress also shows in gunicorn's logs.
@@ -375,7 +375,7 @@ def session_data():
 def session_route_data(session_id: int):
     """The session's GPS track as lines of [lat, lon], for the map.
 
-    The first time, it comes from Polar (a second or so), then from the database.
+    From the database, or from Polar (a second or so) if no sync has fetched it yet.
     With `?leg=N`, only that leg of a triathlon.
     """
     leg = request.args.get("leg", type=int)
@@ -486,37 +486,18 @@ def heatmap():
 @app.get("/api/heatmap.json")
 def heatmap_data():
     """Every stored route, simplified and encoded, with its sport and day: the
-    page filters them itself. `missing` counts the GPS sessions whose route has
-    not been fetched from Polar yet, which the page then asks heatmap_fetch for."""
+    page filters them itself. The sync is what fetches them from Polar."""
     with connect() as conn:
         routes = heatmap_routes(conn, g.user.id)
-        missing = len(missing_routes(conn, g.user.id))
         sports = {row[0] for row in conn.execute(
             "SELECT DISTINCT sport FROM training_trainingsession WHERE user_id = ?", (g.user.id,)
         )}
     return {
         "routes": routes,
-        "missing": missing,
         "sports": {code: sport_label(code) for code in sports if code},
         "today": dt.date.today().isoformat(),
         "mapbox_token": MAPBOX_TOKEN,
     }
-
-
-@app.post("/api/heatmap/fetch")
-def heatmap_fetch():
-    """One step of fetching the missing routes from Polar, a few days at a time,
-    going back from `before` (none: from the latest). `next` is the following
-    step's `before`, null once done."""
-    before = _parse_date((request.get_json(silent=True) or {}).get("before"))
-    try:
-        with connect() as conn:
-            routes, next_before = fetch_missing_routes(conn, g.user.id, before)
-            missing = len(missing_routes(conn, g.user.id, next_before)) if next_before else 0
-    except AccessLinkError as exc:
-        logger.warning("route fetch failed for %s: %s", g.user.username, exc)
-        return {"message": str(exc)}, 502
-    return {"routes": routes, "next": next_before and next_before.isoformat(), "missing": missing}
 
 
 def _parse_date(value) -> dt.date | None:
