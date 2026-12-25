@@ -72,6 +72,9 @@ Both prompt for the password.
 | `--dry-run` | Report what would change, write nothing |
 | `--no-geocode` | Skip looking up the place names |
 
+> [!WARNING]
+> Syncing the days of sessions corrected by hand in the database, as `--all` does, undoes the corrections.
+
 `training.flow_ids` needs the `Cookie` header of a logged-in flow.polar.com browser session. It prompts for it, or reads it from `POLAR_COOKIE`, and never stores it.
 
 > [!WARNING]

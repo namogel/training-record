@@ -8,3 +8,6 @@ __pycache__/
 .idea/
 .vscode/
 .claude/
+
+# The sessions corrected by hand: personal data
+/MANUAL_EDITS.md
