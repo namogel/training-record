@@ -1,15 +1,20 @@
 :root {
-  --bg: #f6f7f9;
-  --panel: #ffffff;
+  --bg: #cdd2da;
+  --panel: #dfe3e8;
+  --shade: #d1d6de; /* on a panel: hovers, headings, tracks */
+  --shade-soft: #d8dde3;
   --ink: #16181d;
-  --muted: #6b7280;
-  --line: #e3e6ea;
-  --accent: #2f6fed;
-  --accent-soft: #eaf0fe;
+  --muted: #4b5260;
+  --line: #bcc3cd;
+  --accent: #1d56c9;
+  --accent-dark: #17479f; /* a filled button's hover */
+  --accent-soft: #c3d3f3;
   --radius: 10px;
 }
 
 * { box-sizing: border-box; }
+/* The browser's own are white. */
+input, select, textarea, dialog { background-color: var(--panel); color: var(--ink); }
 
 body {
   margin: 0;
@@ -43,7 +48,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.05rem;
-  background: #fff;
+  background: var(--panel);
   font: inherit;
   font-size: 0.74rem;
   text-align: left;
@@ -75,7 +80,7 @@ body {
   grid-template-columns: 1fr 1fr;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
+  background: var(--panel);
 }
 .grouped > .stat { margin: -1px 0 -1px -1px; }
 /* See-through, so the border around the whole card shows. */
@@ -87,7 +92,7 @@ body {
 .stat-parts .stat-name { margin: 0; overflow: hidden; text-overflow: ellipsis; }
 .stat-parts .stat b { font-size: 0.85rem; }
 .stat-parts .leg { cursor: default; }
-.stat-parts .leg:not(.on) { border-color: transparent; background: #f8f9fb; }
+.stat-parts .leg:not(.on) { border-color: transparent; background: var(--shade-soft); }
 .stat-parts .leg.off:hover { opacity: 0.55; }
 
 
@@ -114,7 +119,7 @@ body {
   padding: 2px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #f1f3f6;
+  background: var(--shade);
 }
 .unit-toggle button {
   padding: 0.15rem 0.6rem;
@@ -128,7 +133,7 @@ body {
 }
 .unit-toggle button:hover { color: var(--ink); }
 .unit-toggle button[aria-pressed="true"] {
-  background: #fff;
+  background: var(--panel);
   color: var(--accent);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
@@ -138,9 +143,9 @@ body {
 .volume-chart { position: relative; height: 190px; }
 .volume-chart svg { display: block; overflow: visible; }
 .chart-grid { stroke: var(--line); }
-.chart-base { stroke: #c9cdd3; }
+.chart-base { stroke: #959daa; }
 .chart-tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.chart-hover { fill: #f1f3f6; }
+.chart-hover { fill: var(--shade); }
 .chart-hit { fill: transparent; cursor: pointer; outline: none; }
 /* Bars outside the picked month or week recede. */
 .chart-dim { opacity: 0.3; }
@@ -151,7 +156,7 @@ body {
   padding: 0.45rem 0.6rem;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #fff;
+  background: var(--panel);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
   font-size: 0.76rem;
   white-space: nowrap;
@@ -199,7 +204,7 @@ main { padding: 0 1.5rem 2rem; }
   color: #fff;
   cursor: pointer;
 }
-.sync button:hover { background: #245bd0; }
+.sync button:hover { background: var(--accent-dark); }
 .sync button:disabled { opacity: 0.6; cursor: progress; }
 .logout {
   padding: 0.4rem 0.9rem;
@@ -243,7 +248,7 @@ main { padding: 0 1.5rem 2rem; }
   color: #fff;
   cursor: pointer;
 }
-.login button:hover, .login .button:hover { background: #245bd0; }
+.login button:hover, .login .button:hover { background: var(--accent-dark); }
 .login .hint { font-size: 0.75rem; }
 .login-alt { margin: 1.1rem 0 0; font-size: 0.85rem; color: var(--muted); }
 .login-alt a { color: var(--accent); }
@@ -279,7 +284,7 @@ main { padding: 0 1.5rem 2rem; }
   margin: 0;
   padding: 0.5rem 0.7rem;
   border-radius: 6px;
-  background: #fef3f2;
+  background: #ecd0cd;
   font-size: 0.85rem;
   color: #b42318;
 }
@@ -323,7 +328,7 @@ main { padding: 0 1.5rem 2rem; }
   padding: 0.35rem 0;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #fff;
+  background: var(--panel);
   font: inherit;
   font-size: 0.82rem;
   font-variant-numeric: tabular-nums;
@@ -340,7 +345,7 @@ main { padding: 0 1.5rem 2rem; }
   padding: 0.4rem 0.5rem;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #fff;
+  background: var(--panel);
   font: inherit;
   color: inherit;
 }
@@ -354,7 +359,7 @@ main { padding: 0 1.5rem 2rem; }
   overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
+  background: var(--panel);
   font-size: 0.78rem;
   user-select: none;
   overscroll-behavior: contain;
@@ -368,7 +373,7 @@ main { padding: 0 1.5rem 2rem; }
   display: grid;
   grid-template-columns: var(--cal-columns);
   padding: 0.25rem 0.2rem;
-  background: #fff;
+  background: var(--panel);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   font-size: 0.68rem;
@@ -414,7 +419,7 @@ main { padding: 0 1.5rem 2rem; }
   padding: 0;
   border: 0;
   border-right: 1px solid var(--line);
-  background: #f8f9fb;
+  background: var(--shade-soft);
   font: inherit;
   font-size: 0.68rem;
   color: var(--muted);
@@ -426,9 +431,9 @@ main { padding: 0 1.5rem 2rem; }
 .cal-month-name + .cal-week { border-top: 1px solid var(--line); }
 /* Blanks stand for the neighbouring month's days, in its own block. */
 .cal-day + .cal-day, .cal-blank + .cal-day, .cal-day + .cal-blank { border-left: 1px solid var(--line); }
-.cal-week:has(.cal-weeknum:hover) .cal-day { background: #f1f3f6; }
+.cal-week:has(.cal-weeknum:hover) .cal-day { background: var(--shade); }
 .cal-day { cursor: pointer; }
-.cal-day:hover { background: #f1f3f6; }
+.cal-day:hover { background: var(--shade); }
 .cal-day.selected { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 /* A picked week is outlined around its days, leaving the blanks out. */
 .cal-week.selected .cal-day {
@@ -504,6 +509,7 @@ main { padding: 0 1.5rem 2rem; }
 }
 
 /* ---- table ---- */
+.table-filters { padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--line); }
 /* Positioned, or the visually hidden labels inside would stretch the page. */
 .table-wrap { position: relative; overflow-x: auto; max-height: 72vh; overflow-y: auto; }
 table { width: 100%; border-collapse: collapse; }
@@ -533,14 +539,14 @@ thead th:last-child, tbody td:last-child { position: sticky; right: 0; padding-l
 thead th:last-child { z-index: 2; }
 tbody td:last-child { background: inherit; }
 /* A triathlon's legs, under it. */
-tbody tr.sub-row { background: #f8f9fb; }
+tbody tr.sub-row { background: var(--shade-soft); }
 tbody tr.sub-row td { padding-block: 0.3rem; }
 tbody tr.sub-row td:nth-child(3) { padding-left: 1.75rem; }
-tbody tr:hover { background: #fafbfc; }
-tbody tr.sub-row:hover { background: #f1f3f6; }
+tbody tr:hover { background: var(--shade-soft); }
+tbody tr.sub-row:hover { background: var(--shade); }
 /* After the hovers and sub-rows, which it overrides; the row on the map still wins. */
-tbody tr.competition { background: #fff4d1; }
-tbody tr.competition:hover { background: #ffecb3; }
+tbody tr.competition { background: #e6d9a8; }
+tbody tr.competition:hover { background: #dccd93; }
 tbody tr.active td { background: var(--accent-soft); }
 tbody tr.active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tbody tr.has-route { cursor: pointer; }
@@ -567,11 +573,13 @@ th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sor
   border-radius: 999px;
   /* --sport: the sport's colour in the volume chart. Darkened for the text,
      which light hues (yellow, pink) would otherwise leave unreadable. */
-  background: color-mix(in srgb, var(--sport, var(--accent)) 16%, white);
-  color: color-mix(in srgb, var(--sport, var(--accent)) 75%, black);
+  background: color-mix(in srgb, var(--sport, var(--accent)) 24%, var(--panel));
+  color: color-mix(in srgb, var(--sport, var(--accent)) 50%, black);
   font-size: 0.78rem;
   font-weight: 500;
 }
+/* Stands out from the row, itself yellow. */
+tr.competition .sport { background: color-mix(in srgb, var(--sport, var(--accent)) 42%, var(--panel)); }
 .muted { color: var(--muted); }
 .polar-link { display: inline-flex; opacity: 0.75; }
 .polar-link:hover, .polar-link:focus-visible { opacity: 1; }
@@ -703,10 +711,10 @@ th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sor
 }
 .competition-dialog footer .muted { margin-right: auto; }
 .competition-dialog button.primary:not(.route-close, .field-pen) { border-color: var(--accent); background: var(--accent); color: #fff; }
-.competition-dialog button.primary:not(.route-close, .field-pen):hover { background: #245bd0; color: #fff; }
+.competition-dialog button.primary:not(.route-close, .field-pen):hover { background: var(--accent-dark); color: #fff; }
 .competition-dialog button:disabled { opacity: 0.55; cursor: default; }
 
-/* ---- filter chips, on the heatmap and competitions pages ---- */
+/* ---- filter chips ---- */
 .chip {
   padding: 0.3rem 0.7rem;
   border: 1px solid var(--line);
@@ -858,7 +866,7 @@ body.resizing-map[data-resize="xy"] { cursor: nesw-resize; }
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--panel);
   border: 2px solid var(--accent);
   cursor: grab;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
@@ -868,7 +876,7 @@ body.resizing-map[data-resize="xy"] { cursor: nesw-resize; }
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--panel);
   border: 2px solid var(--accent);
   cursor: grab;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
@@ -879,10 +887,10 @@ body.resizing-map[data-resize="xy"] { cursor: nesw-resize; }
 .notice {
   margin: 0;
   padding: 0.6rem 1rem;
-  background: #fff8e1;
+  background: #e6d9a8;
   border-bottom: 1px solid var(--line);
   font-size: 0.85rem;
-  color: #7a5c00;
+  color: #5f4700;
 }
 .notice-action {
   margin-left: 0.5rem;
@@ -901,9 +909,20 @@ body.resizing-map[data-resize="xy"] { cursor: nesw-resize; }
   padding: 0.3rem 0.7rem;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #fff;
+  background: var(--panel);
   cursor: pointer;
   color: var(--ink);
 }
 .filter-actions button:hover { border-color: var(--accent); color: var(--accent); }
 .map-hint { font-size: 0.8rem; color: var(--muted); }
+
+/* ---- Leaflet's own controls and popups, white by default ---- */
+.leaflet-container { background: var(--shade); }
+.leaflet-bar a, .leaflet-control-layers, .leaflet-popup-content-wrapper, .leaflet-popup-tip {
+  background-color: var(--panel);
+  color: var(--ink);
+}
+.leaflet-bar a { border-bottom-color: var(--line); }
+.leaflet-bar a:hover, .leaflet-bar a:focus { background-color: var(--shade); }
+.leaflet-bar a.leaflet-disabled { background-color: var(--shade); color: var(--muted); }
+.leaflet-container .leaflet-control-attribution { background: rgb(223 227 232 / 0.85); }
