@@ -20,6 +20,7 @@
   <h1>Journal d'entraînement</h1>
   <nav class="app-nav" aria-label="Pages">
     <a href="/" aria-current="page">Séances</a>
+    <a href="/competitions">Compétitions</a>
     <a href="/heatmap">Carte de chaleur</a>
   </nav>
   <div class="sync">
@@ -180,14 +181,14 @@
                   <template x-if="!col.key"><span x-text="col.label"></span></template>
                 </th>
               </template>
-              <th><span class="visually-hidden">Lien Polar</span></th>
+              <th><span class="visually-hidden">Actions</span></th>
             </tr>
           </thead>
           <tbody>
             <!-- A triathlon is followed by a row per leg, without what they share. -->
             <template x-for="s in results.rows" :key="s.id">
               <tr :data-place="s.sub ? null : s.place" @click="rowClick($event, s)"
-                  :class="{ 'has-route': s.lat != null, selected: route && route.id === s.id, 'sub-row': s.sub }"
+                  :class="{ 'has-route': s.lat != null, selected: route && route.id === s.id, 'sub-row': s.sub, competition: competitionOf(s) }"
                   :title="s.lat == null ? null : s.sub ? 'Afficher le parcours de cette étape sur la carte' : 'Afficher le parcours sur la carte'">
                 <td x-text="s.sub ? '' : s.show.date"></td>
                 <td class="muted" x-text="s.time"></td>
@@ -204,11 +205,21 @@
                 <td x-text="s.sub ? '' : s.show.city"></td>
                 <td class="muted" x-text="s.sub ? '' : s.show.departement"></td>
                 <td>
-                  <template x-if="s.polar_url && !s.sub">
-                    <a class="polar-link" :href="s.polar_url" target="_blank" rel="noopener"
-                       title="Ouvrir la séance dans Polar Flow"><img src="/static/img/polar.png" alt=""
-                       width="16" height="16"><span class="visually-hidden">Ouvrir dans Polar Flow</span></a>
-                  </template>
+                  <div class="row-actions">
+                    <template x-if="competitionOf(s) && !s.sub">
+                      <button type="button" class="row-details" @click="openDetails(s)">Course</button>
+                    </template>
+                    <template x-if="s.polar_url && !s.sub">
+                      <a class="polar-link" :href="s.polar_url" target="_blank" rel="noopener"
+                         title="Ouvrir la séance dans Polar Flow"><img src="/static/img/polar.png" alt=""
+                         width="16" height="16"><span class="visually-hidden">Ouvrir dans Polar Flow</span></a>
+                    </template>
+                    <template x-if="!s.sub">
+                      <button type="button" class="row-menu-button" title="Réglages de la séance"
+                              aria-label="Réglages de la séance" aria-haspopup="true"
+                              @pointerdown="menuPressed(s)" @click="toggleMenu(s, $el)">⋮</button>
+                    </template>
+                  </div>
                 </td>
               </tr>
             </template>
@@ -233,6 +244,122 @@
     </div>
   </div>
 </main>
+
+<!-- One menu for every row, moved next to the button that opens it. -->
+<div class="row-menu" popover x-ref="rowMenu">
+  <button type="button" x-show="!menuRow || !competitionOf(menuRow)"
+          @click="flagCompetition(menuRow)">Marquer comme compétition</button>
+  <button type="button" x-show="menuRow && competitionOf(menuRow)"
+          @click="unflagCompetition(menuRow)">Ne plus marquer comme compétition</button>
+</div>
+
+<dialog class="competition-dialog" x-ref="details" @close="details = null" aria-labelledby="competition-title">
+  <template x-if="details">
+    <form @submit.prevent="saveDetails()">
+      <header>
+        <div>
+          <h2 id="competition-title">Compétition</h2>
+          <p class="muted" x-text="details.title"></p>
+        </div>
+        <button type="button" class="route-close" @click="$refs.details.close()"
+                title="Fermer (Échap)" aria-label="Fermer">×</button>
+      </header>
+      <!-- A field with a value is only text, until its pen makes it an input. -->
+      <div class="competition-field">
+        <label for="competition-name">Nom de la compétition</label>
+        <template x-if="!details.editing.name">
+          <div class="field-value">
+            <span x-text="details.name"></span>
+            <button type="button" class="field-pen" @click="editField('name')"
+                    title="Modifier" aria-label="Modifier le nom"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.3l2.4 2.4L5.4 13 2.5 13.5 3 10.6z"/></svg></button>
+          </div>
+        </template>
+        <template x-if="details.editing.name">
+          <div class="competition-search">
+            <input type="text" id="competition-name" x-model="details.name" maxlength="200" autocomplete="off"
+                   placeholder="Rechercher ou ajouter une compétition"
+                   role="combobox" aria-autocomplete="list" aria-controls="competition-list"
+                   :aria-expanded="String(details.search.open)"
+                   :aria-activedescendant="details.search.active < 0 ? null : `competition-option-${details.search.active}`"
+                   @focus="openSearch(false)" @click="openSearch(false)" @input="openSearch(true)"
+                   @blur="settleName()" @keydown="searchKey($event)">
+            <div class="competition-list" x-show="details.search.open && (competitionMatches().length || isNewName())">
+              <ul id="competition-list" role="listbox" aria-label="Compétitions">
+                <template x-for="(c, index) in competitionMatches()" :key="c.competition">
+                  <!-- mousedown.prevent: the input keeps the focus, whose loss closes the list. -->
+                  <li role="option" :id="`competition-option-${index}`" x-text="c.name"
+                      :aria-selected="String(index === details.search.active)"
+                      @mousedown.prevent @click="pickCompetition(c)"></li>
+                </template>
+              </ul>
+              <p class="muted" x-show="isNewName()" x-text="`Nouvelle compétition : ${details.name.trim()}`"></p>
+            </div>
+          </div>
+        </template>
+      </div>
+      <div class="competition-field">
+        <label for="competition-url">Site web</label>
+        <template x-if="!details.editing.url">
+          <div class="field-value">
+            <a :href="details.url" target="_blank" rel="noopener noreferrer" x-text="details.url"></a>
+            <button type="button" class="field-pen" @click="editField('url')"
+                    title="Modifier" aria-label="Modifier le site web"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.3l2.4 2.4L5.4 13 2.5 13.5 3 10.6z"/></svg></button>
+          </div>
+        </template>
+        <template x-if="details.editing.url">
+          <input type="text" inputmode="url" id="competition-url" x-model="details.url" maxlength="2000"
+                 autocomplete="off" placeholder="https://…" @input="details.urlTyped = true">
+        </template>
+      </div>
+      <div class="competition-field">
+        <label for="competition-ranking">Classement</label>
+        <template x-if="!details.editing.ranking">
+          <div class="field-value">
+            <span x-text="details.ranking"></span>
+            <button type="button" class="field-pen" @click="editField('ranking')"
+                    title="Modifier" aria-label="Modifier le classement"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.3l2.4 2.4L5.4 13 2.5 13.5 3 10.6z"/></svg></button>
+          </div>
+        </template>
+        <template x-if="details.editing.ranking">
+          <input type="text" id="competition-ranking" x-model="details.ranking" maxlength="200"
+                 autocomplete="off" placeholder="12e / 340">
+        </template>
+      </div>
+
+      <div class="competition-results">
+        <span class="results-label">Résultats</span>
+        <div class="results-actions">
+          <input type="file" x-ref="resultsFile" hidden @change="uploadFile($el)"
+                 accept="application/pdf,image/jpeg,image/png,image/webp,image/gif">
+          <button type="button" @click="$refs.resultsFile.click()" :disabled="!!details.busy"
+                  x-text="details.saved.file ? 'Remplacer le fichier' : 'Ajouter un fichier'"></button>
+          <button type="button" x-show="details.saved.file" @click="deleteFile()"
+                  :disabled="!!details.busy">Supprimer le fichier</button>
+          <span class="muted" x-show="!details.saved.file">Image ou PDF, 10 Mo au plus</span>
+        </div>
+        <template x-if="details.saved.file">
+          <div class="results-file">
+            <a :href="fileUrl()" target="_blank" rel="noopener" title="Ouvrir dans un nouvel onglet"
+               x-text="details.saved.file.name"></a>
+            <template x-if="details.saved.file.type === 'application/pdf'">
+              <iframe :src="fileUrl()" title="Résultats"></iframe>
+            </template>
+            <template x-if="details.saved.file.type !== 'application/pdf'">
+              <a :href="fileUrl()" target="_blank" rel="noopener"><img :src="fileUrl()" alt="Résultats"></a>
+            </template>
+          </div>
+        </template>
+      </div>
+
+      <p class="login-error" x-show="details.error" x-text="details.error" role="alert"></p>
+      <footer>
+        <span class="muted" x-text="details.busy" role="status"></span>
+        <button type="button" @click="$refs.details.close()">Fermer</button>
+        <button type="submit" class="primary" x-show="canSave()" :disabled="!!details.busy">Enregistrer</button>
+      </footer>
+    </form>
+  </template>
+</dialog>
 </div>
 <script src="/static/js/explorer.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.4/dist/cdn.min.js"></script>

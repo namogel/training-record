@@ -133,3 +133,29 @@ CREATE TABLE IF NOT EXISTS training_route_heatmap (
     lines TEXT NOT NULL,  -- JSON: one encoded polyline (precision 5) per segment
     fetched_at timestamp NOT NULL
 );
+
+-- The competitions a user takes part in, one row whatever the number of years
+-- they do it (training/competitions.py). One no session uses any more goes.
+CREATE TABLE IF NOT EXISTS competition (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES app_user (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '',  -- http(s) only
+    updated_at timestamp NOT NULL,
+    CONSTRAINT unique_competition_name UNIQUE (user_id, name)
+);
+
+-- The sessions flagged as competitions: a row is the flag, and holds what is
+-- that day's own. Apart from training_trainingsession so that no sync touches it.
+CREATE TABLE IF NOT EXISTS training_competition (
+    session_id INTEGER PRIMARY KEY REFERENCES training_trainingsession (id) ON DELETE CASCADE,
+    competition_id INTEGER REFERENCES competition (id) ON DELETE SET NULL,  -- NULL until named
+    ranking TEXT NOT NULL DEFAULT '',  -- free text, e.g. "12e / 340"
+    updated_at timestamp NOT NULL,
+    -- The results, an image or a PDF; all NULL without one.
+    file_name TEXT,
+    file_type TEXT,  -- MIME type, told from the content
+    file_uploaded_at timestamp,
+    file BLOB        -- last, so reading the other columns never loads it
+);
+CREATE INDEX IF NOT EXISTS training_competition_competition ON training_competition (competition_id);

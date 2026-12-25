@@ -11,17 +11,19 @@ connects their Polar account and waits for their history to import (the
 from __future__ import annotations
 
 import datetime as dt
+import io
 import logging
 import os
 import secrets
 from urllib.parse import urlencode
 
-from flask import Flask, g, redirect, render_template, request, session, url_for
+from flask import Flask, g, redirect, render_template, request, send_file, session, url_for
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from polar import accesslink
 from polar.accesslink import AccessLinkError
 
-from . import auth
+from . import auth, competitions
 from .db import PROJECT_ROOT, connect
 from .models import SPORT_GROUPS, TrainingSession, sessions, sport_label
 from .polar_token import DbTokenStore, PolarAccountTaken
@@ -82,8 +84,8 @@ def _client_ip() -> str:
 
 @app.before_request
 def check_request():
-    # In place of CSRF tokens: browsers mark a post from another site's page.
-    if request.method == "POST" and request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+    # In place of CSRF tokens: browsers mark a request from another site's page.
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
         return {"message": "cross-site request refused"}, 403
     if request.endpoint in PUBLIC_ENDPOINTS or request.endpoint is None:  # None: a 404
         return None
@@ -354,6 +356,7 @@ def session_data():
             (g.user.id,),
         ).fetchall()
         sports = {s.sport for s in rows} | {leg["sport"] for s in rows for leg in s.triathlon_legs}
+        flagged = competitions.competitions(conn, g.user.id)
     return {
         "sessions": [_session_row(s) for s in rows],
         "places": {
@@ -362,6 +365,7 @@ def session_data():
         },
         "sports": {code: sport_label(code) for code in sports if code},
         "sport_groups": SPORT_GROUPS,
+        "competitions": flagged,
         "today": dt.date.today().isoformat(),
         "mapbox_token": MAPBOX_TOKEN,
     }
@@ -390,6 +394,87 @@ def session_route_data(session_id: int):
     if leg is not None:
         segments = leg_route(found[0], segments, leg)
     return {"segments": segments}
+
+
+# --- Competitions ---
+
+
+@app.route("/api/sessions/<int:session_id>/competition", methods=["POST", "PUT", "DELETE"])
+def session_competition(session_id: int):
+    """Flag the session as a competition (POST), save its details (PUT) or
+    unflag it, which deletes them and the results file (DELETE)."""
+    with connect() as conn:
+        if request.method == "DELETE":
+            competitions.unflag(conn, g.user.id, session_id)
+            return {"competition": None}
+        if request.method == "POST":
+            competitions.flag(conn, g.user.id, session_id)
+        else:
+            values = request.get_json(silent=True)
+            try:
+                competitions.save_details(conn, g.user.id, session_id, values if isinstance(values, dict) else {})
+            except competitions.InvalidCompetition as exc:
+                return {"message": str(exc)}, 400
+        return _competition_response(conn, session_id)
+
+
+@app.route("/api/sessions/<int:session_id>/competition/file", methods=["GET", "POST", "DELETE"])
+def competition_file(session_id: int):
+    """The competition's results file: read it, upload one (form field "file"), delete it."""
+    with connect() as conn:
+        if request.method == "GET":
+            found = competitions.competition_file(conn, g.user.id, session_id)
+            if found is None:
+                return {"message": "Fichier introuvable."}, 404
+            name, file_type, content = found
+            response = send_file(io.BytesIO(content), mimetype=file_type, download_name=name)
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
+        if request.method == "DELETE":
+            competitions.delete_file(conn, g.user.id, session_id)
+            return _competition_response(conn, session_id)
+        # A little more than the file, for the form around it.
+        request.max_content_length = competitions.MAX_FILE_BYTES + 64 * 1024
+        try:
+            upload = request.files.get("file")
+            if upload is None:
+                return {"message": "Aucun fichier reçu."}, 400
+            competitions.save_file(conn, g.user.id, session_id, upload.filename or "", upload.read())
+        except RequestEntityTooLarge:
+            return {"message": f"Le fichier dépasse {competitions.MAX_FILE_BYTES // 1024 ** 2} Mo."}, 413
+        except competitions.InvalidCompetition as exc:
+            return {"message": str(exc)}, 400
+        return _competition_response(conn, session_id)
+
+
+def _competition_response(conn, session_id: int):
+    """The competition as it now is; 404 if the session is not one, or not the user's."""
+    found = competitions.competition(conn, g.user.id, session_id)
+    if found is None:
+        return {"message": "Cette séance n'est pas une compétition."}, 404
+    return {"competition": found}
+
+
+@app.put("/api/competitions/<int:competition_id>")
+def competition_save(competition_id: int):
+    """Save a competition's name and website, for every session of it."""
+    values = request.get_json(silent=True)
+    with connect() as conn:
+        try:
+            saved = competitions.save_competition(
+                conn, g.user.id, competition_id, values if isinstance(values, dict) else {}
+            )
+        except competitions.InvalidCompetition as exc:
+            return {"message": str(exc)}, 400
+    if saved is None:
+        return {"message": "Compétition introuvable."}, 404
+    return {"competition": saved}
+
+
+@app.get("/competitions")
+def competitions_page():
+    """Every competition with its participations; data from session_data."""
+    return app.send_static_file("competitions.html")
 
 
 @app.get("/heatmap")

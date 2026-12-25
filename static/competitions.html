@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compétitions · Journal d'entraînement</title>
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="/static/css/competitions.css">
+</head>
+<body>
+<div class="app" x-data="competitions({ data: '/api/sessions.json' })">
+<header class="app-header">
+  <h1>Journal d'entraînement</h1>
+  <nav class="app-nav" aria-label="Pages">
+    <a href="/">Séances</a>
+    <a href="/competitions" aria-current="page">Compétitions</a>
+    <a href="/heatmap">Carte de chaleur</a>
+  </nav>
+  <form method="post" action="/logout"><button type="submit" class="logout">Se déconnecter</button></form>
+</header>
+<main>
+  <section class="comp-filters" x-show="ready && all.length" x-cloak>
+    <input type="search" x-model="search" placeholder="Rechercher une compétition ou un lieu"
+           aria-label="Rechercher une compétition ou un lieu">
+    <div class="comp-chips" role="group" aria-label="Sports">
+      <button type="button" class="chip" :aria-pressed="String(!sports.length)"
+              @click="sports = []">Tous les sports <b x-text="all.length"></b></button>
+      <template x-for="s in sportChips" :key="s.code">
+        <button type="button" class="chip" :aria-pressed="String(sports.includes(s.code))"
+                @click="toggleSport(s.code)"><span x-text="s.label"></span> <b x-text="s.count"></b></button>
+      </template>
+    </div>
+    <label class="comp-order">Trier par
+      <select x-model="order">
+        <option value="date">date</option>
+        <option value="name">nom</option>
+        <option value="count">nombre de participations</option>
+      </select>
+    </label>
+  </section>
+
+  <p class="comp-count muted" x-show="ready && all.length" x-cloak x-text="countText()" role="status"></p>
+
+  <div class="panel">
+    <p class="empty" x-show="!ready && !error">Chargement des compétitions…</p>
+    <p class="empty" x-show="error" x-cloak x-text="error"></p>
+    <p class="empty" x-show="ready && !all.length" x-cloak>
+      Aucune compétition pour l'instant. Marquez une séance comme compétition depuis
+      son menu ⋮ dans <a href="/">la liste des séances</a>.
+    </p>
+    <p class="empty" x-show="ready && all.length && !groups().length" x-cloak>Aucune compétition ne correspond à ces filtres.</p>
+
+    <div class="table-wrap" x-show="groups().length" x-cloak>
+      <table class="comp-table">
+        <thead>
+          <tr>
+            <th>Compétition</th>
+            <th>Date</th>
+            <th>Classement</th>
+            <th>Sport</th>
+            <th class="num">Durée</th>
+            <th class="num">Distance</th>
+            <th class="num">Allure / vitesse</th>
+            <th class="num">D+</th>
+            <th>Lieu</th>
+            <th>Résultats</th>
+          </tr>
+        </thead>
+        <!-- A body per competition, with a row per participation. -->
+        <template x-for="group in groups()" :key="group.key">
+          <tbody>
+            <template x-for="(p, index) in group.participations" :key="p.id">
+              <tr>
+                <template x-if="index === 0">
+                  <th scope="rowgroup" class="comp-name" :rowspan="group.participations.length">
+                    <!-- Text, until its pen makes it an input, as in the explorer's popup. -->
+                    <template x-if="edit?.key !== group.key">
+                      <div class="comp-title">
+                        <template x-if="group.url">
+                          <a :href="group.url" target="_blank" rel="noopener noreferrer"
+                             title="Ouvrir le site de la compétition" x-text="group.name"></a>
+                        </template>
+                        <template x-if="!group.url">
+                          <span x-text="group.name || 'Sans nom'" :class="{ muted: !group.name }"></span>
+                        </template>
+                        <button type="button" class="field-pen" @click="startEdit(group)" title="Modifier le nom et le site web"
+                                :aria-label="`Modifier le nom et le site web : ${group.name || 'Sans nom'}`"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.3l2.4 2.4L5.4 13 2.5 13.5 3 10.6z"/></svg></button>
+                      </div>
+                    </template>
+                    <template x-if="edit?.key === group.key">
+                      <form class="comp-edit" @submit.prevent="saveEdit()" @keydown.escape="if (!edit.busy) edit = null">
+                        <input type="text" id="comp-name-input" x-model="edit.name" maxlength="200" autocomplete="off"
+                               placeholder="Nom" aria-label="Nom de la compétition">
+                        <input type="text" inputmode="url" x-model="edit.url" maxlength="2000" autocomplete="off"
+                               placeholder="Site web : https://…" aria-label="Site web de la compétition">
+                        <p class="muted" x-show="joined()" x-text="joined() && `Sera regroupée avec « ${joined().name} ».`"></p>
+                        <p class="login-error" x-show="edit.error" x-text="edit.error" role="alert"></p>
+                        <div class="comp-edit-actions">
+                          <button type="submit" class="primary" :disabled="edit.busy || !edit.name.trim()">Enregistrer</button>
+                          <button type="button" @click="edit = null" :disabled="edit.busy">Annuler</button>
+                        </div>
+                      </form>
+                    </template>
+                    <small x-show="group.participations.length > 1"
+                           x-text="`${group.participations.length} participations`"></small>
+                  </th>
+                </template>
+                <td><a :href="`/?day=${p.date}`" title="Voir la séance dans la liste" x-text="p.show.date"></a></td>
+                <td class="comp-ranking" x-text="p.ranking || '—'"></td>
+                <td><span class="sport" :style="{ '--sport': p.color }" x-text="p.label"></span></td>
+                <!-- A triathlon's legs, in the tooltip. -->
+                <td class="num"><span x-text="p.show.duration" :class="{ 'comp-legs': p.show.legs }"
+                                      :title="p.show.legs || null"></span></td>
+                <td class="num"><span x-text="p.show.distance"></span> <span class="unit" x-show="p.distance">km</span></td>
+                <td class="num"><span x-text="p.show.speed"></span>
+                  <span class="unit" x-show="p.speed" x-text="p.pace ? '/km' : 'km/h'"></span></td>
+                <td class="num"><span x-text="p.show.ascent"></span> <span class="unit" x-show="p.ascent">m</span></td>
+                <td x-text="p.show.place"></td>
+                <td>
+                  <div class="comp-links">
+                    <template x-if="p.file">
+                      <a :href="p.fileUrl" target="_blank" rel="noopener" :title="p.file.name"
+                         x-text="p.file.type === 'application/pdf' ? 'PDF' : 'Image'"></a>
+                    </template>
+                    <template x-if="!p.file"><span class="muted">—</span></template>
+                    <template x-if="p.polar_url">
+                      <a class="polar-link" :href="p.polar_url" target="_blank" rel="noopener"
+                         title="Ouvrir la séance dans Polar Flow"><img src="/static/img/polar.png" alt=""
+                         width="16" height="16"><span class="visually-hidden">Ouvrir dans Polar Flow</span></a>
+                    </template>
+                  </div>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </template>
+      </table>
+    </div>
+  </div>
+</main>
+</div>
+<script src="/static/js/competitions.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.4/dist/cdn.min.js"></script>
+</body>
+</html>

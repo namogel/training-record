@@ -175,12 +175,15 @@ main { padding: 0 1.5rem 2rem; }
 }
 .app-header h1 { margin: 0; font-size: 1.15rem; font-weight: 650; }
 .app-nav { display: flex; gap: 0.25rem; }
+.app-nav + form { margin-left: auto; } /* a page without the sync button */
 .app-nav a {
   padding: 0.3rem 0.7rem;
   border-radius: 6px;
   color: var(--muted);
   text-decoration: none;
+  white-space: nowrap;
 }
+@media (max-width: 700px) { .app-header, .app-nav { flex-wrap: wrap; } }
 .app-nav a:hover { color: var(--accent); }
 .app-nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .sync { display: flex; align-items: center; gap: 0.75rem; margin-left: auto; }
@@ -523,12 +526,21 @@ tbody td {
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
+tbody tr { background: var(--panel); }
+/* The row's actions stay in view when the table scrolls sideways, over the
+   other cells: hence the row's own background. */
+thead th:last-child, tbody td:last-child { position: sticky; right: 0; padding-left: 0.5rem; }
+thead th:last-child { z-index: 2; }
+tbody td:last-child { background: inherit; }
 /* A triathlon's legs, under it. */
 tbody tr.sub-row { background: #f8f9fb; }
 tbody tr.sub-row td { padding-block: 0.3rem; }
 tbody tr.sub-row td:nth-child(3) { padding-left: 1.75rem; }
 tbody tr:hover { background: #fafbfc; }
 tbody tr.sub-row:hover { background: #f1f3f6; }
+/* After the hovers and sub-rows, which it overrides; the row on the map still wins. */
+tbody tr.competition { background: #fff4d1; }
+tbody tr.competition:hover { background: #ffecb3; }
 tbody tr.active td { background: var(--accent-soft); }
 tbody tr.active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tbody tr.has-route { cursor: pointer; }
@@ -564,6 +576,153 @@ th .sort:hover, th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sor
 .polar-link { display: inline-flex; opacity: 0.75; }
 .polar-link:hover, .polar-link:focus-visible { opacity: 1; }
 .polar-link img { display: block; }
+/* ---- competitions: the row's actions, its menu and the popup ---- */
+.row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; }
+.row-details, .competition-dialog button:not(.route-close, .field-pen) {
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+.row-details { padding: 0.05rem 0.5rem; font-size: 0.78rem; }
+.row-details:hover, .competition-dialog button:not(.route-close, .field-pen):hover { border-color: var(--accent); color: var(--accent); }
+.row-menu-button {
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--muted);
+  cursor: pointer;
+}
+.row-menu-button:hover, .row-menu-button:focus-visible { background: rgb(0 0 0 / 0.07); color: var(--ink); }
+.row-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0.3rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.15);
+}
+.row-menu button {
+  padding: 0.4rem 0.7rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+.row-menu button:hover, .row-menu button:focus-visible { background: var(--accent-soft); }
+
+.competition-dialog {
+  width: min(42rem, 100% - 2rem);
+  max-height: calc(100vh - 2rem);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--ink);
+}
+.competition-dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+.competition-dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; padding: 1.25rem 1.25rem 0; }
+.competition-dialog header { display: flex; gap: 1rem; }
+.competition-dialog h2 { margin: 0; font-size: 1.1rem; font-weight: 650; }
+.competition-dialog header p { margin: 0; font-size: 0.85rem; }
+.competition-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
+.competition-field label { font-size: 0.85rem; color: var(--muted); }
+/* As tall as the input that replaces it, so nothing moves. */
+.field-value { display: flex; align-items: center; gap: 0.4rem; min-height: calc(1.5em + 1rem + 2px); }
+.field-value > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.field-pen {
+  flex: none;
+  width: 1.6rem;
+  height: 1.6rem;
+  padding: 0.3rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+}
+.field-pen svg { display: block; fill: none; stroke: currentcolor; stroke-width: 1.4; stroke-linejoin: round; }
+.competition-field:hover .field-pen, .comp-name:hover .field-pen, .field-pen:focus-visible { opacity: 1; }
+.field-pen:hover { background: var(--accent-soft); color: var(--accent); }
+@media (hover: none) { .field-pen { opacity: 1; } }
+.competition-search { position: relative; }
+.competition-list {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 14rem;
+  overflow-y: auto;
+  padding: 0.3rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.15);
+}
+.competition-list ul { margin: 0; padding: 0; list-style: none; }
+.competition-list li { padding: 0.4rem 0.6rem; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+.competition-list li:hover, .competition-list li[aria-selected="true"] { background: var(--accent-soft); }
+.competition-list p { margin: 0; padding: 0.4rem 0.6rem; font-size: 0.85rem; overflow-wrap: anywhere; }
+.competition-dialog input {
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  color: var(--ink);
+}
+.competition-dialog input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.competition-dialog a { color: var(--accent); overflow-wrap: anywhere; }
+.competition-results, .results-file { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
+.results-label, .results-actions, .competition-dialog footer { font-size: 0.85rem; }
+.results-label { color: var(--muted); }
+.results-file img { display: block; max-width: 100%; max-height: 55vh; margin: auto; border: 1px solid var(--line); }
+.results-file iframe { width: 100%; height: 55vh; border: 1px solid var(--line); }
+.results-actions, .competition-dialog footer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.competition-dialog footer {
+  position: sticky; /* below a tall preview, the buttons stay in view */
+  bottom: 0;
+  margin: 0 -1.25rem;
+  padding: 0.75rem 1.25rem;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.competition-dialog footer .muted { margin-right: auto; }
+.competition-dialog button.primary:not(.route-close, .field-pen) { border-color: var(--accent); background: var(--accent); color: #fff; }
+.competition-dialog button.primary:not(.route-close, .field-pen):hover { background: #245bd0; color: #fff; }
+.competition-dialog button:disabled { opacity: 0.55; cursor: default; }
+
+/* ---- filter chips, on the heatmap and competitions pages ---- */
+.chip {
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--ink);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chip b { margin-left: 0.2rem; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chip:hover { border-color: var(--accent); }
+.chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.chip[aria-pressed="true"] b { color: var(--accent); }
+
 .empty { padding: 2.5rem 1rem; text-align: center; color: var(--muted); }
 
 /* Holds the map and, over it, the bar of the route on show. */

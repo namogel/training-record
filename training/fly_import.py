@@ -1,5 +1,5 @@
-"""Bring the training sessions and their routes (circuits) from Fly.io into
-the local database, in two steps.
+"""Bring the training sessions, their routes (circuits) and the competitions
+from Fly.io into the local database, in two steps.
 
     python -m training.fly_import download [FILE]   # dump the Fly database into data/
     python -m training.fly_import import [FILE]     # merge a dump (default: the latest)
@@ -17,7 +17,10 @@ import merges a dump into the local database:
 - sessions are matched by their Polar ids (polar_id, accesslink_id): new ones
   are added, known ones take production's values; local ids are kept;
 - places are matched by their coordinates, routes follow their session and
-  replace a local one only when fetched later.
+  replace a local one only when fetched later;
+- competitions are matched by name, and their details follow their session,
+  results file included: the side edited last wins. Unflagging a session is
+  not copied: do it on both sides.
 
 Nothing else is copied: not the accounts, logins, nor polar_account. The
 Polar refresh token rotates at each use, so a production token copied here
@@ -36,11 +39,11 @@ import sys
 from pathlib import Path
 
 from .db import PROJECT_ROOT, connect, transaction
+from .fly_export import SESSION_KEYS, _columns, merge_competitions
 
 REMOTE_COPY = "/tmp/fly-import.sqlite3"
 DUMPS = PROJECT_ROOT / "data"
 DUMP_PREFIX = "fly-"
-SESSION_KEYS = ("polar_id", "accesslink_id")
 
 
 def _fly(*args: str, capture: bool = False) -> str:
@@ -75,10 +78,6 @@ def download(target: Path) -> None:
         _fly("sftp", "get", "--machine", machine, REMOTE_COPY, str(target))
     finally:
         _fly("ssh", "console", "--machine", machine, "-C", f"rm -f {REMOTE_COPY}")
-
-
-def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
-    return [row["name"] for row in conn.execute(f"PRAGMA table_info({table})")]
 
 
 def merge(source: Path, usernames: list[str], *, dry_run: bool) -> None:
@@ -127,6 +126,7 @@ def merge(source: Path, usernames: list[str], *, dry_run: bool) -> None:
                     continue
                 user_id = local_users[username]
                 added = updated = routes = skipped = 0
+                session_ids: dict[int, int] = {}  # production id -> local id
                 for session in src.execute(
                     "SELECT * FROM training_trainingsession WHERE user_id = ? ORDER BY started_at",
                     (remote_users[username],),
@@ -160,6 +160,7 @@ def merge(source: Path, usernames: list[str], *, dry_run: bool) -> None:
                             values,
                         ).lastrowid
                         added += 1
+                    session_ids[session["id"]] = local_id
                     route = src.execute(
                         "SELECT segments, fetched_at FROM training_route WHERE session_id = ?", (session["id"],)
                     ).fetchone()
@@ -171,8 +172,10 @@ def merge(source: Path, usernames: list[str], *, dry_run: bool) -> None:
                             " WHERE excluded.fetched_at > training_route.fetched_at",
                             (local_id, route["segments"], route["fetched_at"]),
                         ).rowcount
+                details = merge_competitions(src, dst, remote_users[username], user_id, session_ids)
                 print(
-                    f"{username}: {added} sessions added, {updated} updated, {routes} routes copied"
+                    f"{username}: {added} sessions added, {updated} updated,"
+                    f" {routes} routes and {details} competitions copied"
                     + (f", {skipped} skipped" if skipped else "")
                 )
             if dry_run:
@@ -194,7 +197,7 @@ def latest_dump(required: bool = True) -> Path | None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Copy the sessions and routes of the Fly.io database into the local one")
+    parser = argparse.ArgumentParser(description="Copy the sessions, routes and competitions of the Fly.io database into the local one")
     commands = parser.add_subparsers(dest="command", required=True)
     down = commands.add_parser("download", help="save a dump of the Fly database in data/")
     down.add_argument("file", nargs="?", type=Path, help="where to save it instead")

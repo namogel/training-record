@@ -22,22 +22,6 @@
   color: var(--ink);
 }
 
-.chip {
-  padding: 0.3rem 0.7rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--panel);
-  font: inherit;
-  font-size: 0.85rem;
-  color: var(--ink);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.chip b { margin-left: 0.2rem; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
-.chip:hover { border-color: var(--accent); }
-.chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-.chip[aria-pressed="true"] b { color: var(--accent); }
-
 .heat-map-wrap { position: relative; flex: 1; min-height: 0; margin: 0 1.5rem 1.5rem; }
 #heat-map { height: 100%; border: 1px solid var(--line); border-radius: var(--radius); }
 .heat-map-wrap:fullscreen { margin: 0; }

@@ -1,6 +1,6 @@
 # Training record
 
-A web app to explore your Polar training sessions: a filterable list with a map of each route, and a heatmap of every route. Each user signs up, connects their Polar account and gets their history imported through Polar's AccessLink API.
+A web app to explore your Polar training sessions: a filterable list with a map of each route, the competitions with their results, and a heatmap of every route. Each user signs up, connects their Polar account and gets their history imported through Polar's AccessLink API.
 
 It is a Flask app with a SQLite database and a plain JavaScript frontend, deployed on Fly.io.
 
@@ -79,7 +79,9 @@ Both prompt for the password.
 
 ### Copying data between Fly.io and local
 
-These need the `fly` CLI, logged in. They copy sessions, places and routes, never accounts or Polar tokens. Users are matched by username and must exist on both sides.
+These need the `fly` CLI, logged in. They copy sessions, places, routes and competitions (their details and results files), never accounts or Polar tokens. Users are matched by username and must exist on both sides.
+
+Of a competition's details edited on both sides, the last edit wins. Unflagging a session as a competition is not copied: do it on both sides, or the next copy brings it back.
 
 | Command | What it does |
 | --- | --- |

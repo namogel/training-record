@@ -6,6 +6,8 @@
 (function () {
   'use strict';
 
+  const MAX_RESULTS_BYTES = 10 * 1024 * 1024; // as in training/competitions.py
+
   /* ---------- formatting ---------- */
   const pad = (n) => String(n).padStart(2, '0');
 
@@ -990,6 +992,25 @@
     wrap.scrollTo({ top: wrap.scrollTop + delta - wrap.clientHeight / 3, behavior: 'smooth' });
   }
 
+  /* A change to a session's competition: its state after it. `path` is what
+   * follows /competition in the URL. */
+  async function competitionApi(id, method, path = '', options = {}) {
+    const response = await fetch(`/api/sessions/${id}/competition${path}`, { method, ...options });
+    if (response.status === 401) {
+      toLogin();
+      return new Promise(() => {}); // the page is on its way out
+    }
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.message || `HTTP ${response.status}`);
+    return body.competition;
+  }
+
+  // For comparing names as they are searched: without case nor accents.
+  const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+  const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+  const COMPETITION_FIELDS = ['name', 'url', 'ranking'];
+
   /* ---------- rows ---------- */
   /* A triathlon's legs as rows of their own: the session's, with the leg's
    * figures. Only filtering on their sport brings them up. */
@@ -1090,6 +1111,19 @@
         // The session whose route the map shows, instead of the dots:
         // { id, title, note } (note: loading, no GPS, an error).
         route: null,
+        // Session id -> { competition, name, url, ranking, file } for those
+        // flagged as competitions; `competition`, the id behind the name and
+        // url, is common to the sessions of the same one. Apart from the
+        // rows, which are frozen.
+        competitions: {},
+        menuRow: null, // the row whose settings menu was opened last
+        menuWasOpen: false,
+        // The competition popup: { id, title, name, url, ranking, editing,
+        // urlFrom, urlTyped, search, saved, busy, error }. The texts are as
+        // typed, `editing` says which are inputs, `saved` is what is stored.
+        // `urlFrom` is the competition the url came with, unless `urlTyped`.
+        // `search` is the list under the name.
+        details: null,
         today: isoDay(new Date()),
         years: [], // every year from the first session's to this one, oldest first
         viewYear: null, // the year in view in the calendar, which the chart shows
@@ -1151,8 +1185,12 @@
             });
           }).observe(this.$refs.map);
           document.addEventListener('keydown', (e) => {
+            // The popup and the menu close on Escape by themselves, before the route.
+            if (this.$refs.details.open || this.menuOpen()) return;
             if (e.key === 'Escape' && this.route) this.closeRoute();
           });
+          // The menu stays where it opened: scrolled away from its row, it goes.
+          document.addEventListener('scroll', () => this.closeMenu(), { capture: true, passive: true });
           // Also covers the chart appearing, since it is hidden while empty.
           new ResizeObserver(() => this.drawChart()).observe(this.$refs.chart);
           // Year buttons: fixed-width slots, as many as the calendar is wide.
@@ -1188,6 +1226,7 @@
           const data = await response.json();
           places = data.places;
           labels = data.sports;
+          this.competitions = data.competitions;
           // Only the sports practised: one left alone gets a plain card.
           sportGroups = data.sport_groups
             .map((group) => group.filter((sport) => sport in labels))
@@ -1734,6 +1773,226 @@
         resetMap() {
           this.closeRoute();
           this.filters.bbox = '';
+        },
+
+        /* ---------- competitions ---------- */
+        // A triathlon's leg goes by its session.
+        competitionOf(s) {
+          return this.competitions[s.session ?? s.id];
+        },
+
+        menuOpen() {
+          return this.$refs.rowMenu.matches(':popover-open');
+        },
+
+        closeMenu() {
+          if (this.menuOpen()) this.$refs.rowMenu.hidePopover();
+        },
+
+        // Pressing the button already closes its menu, as any press outside
+        // it does: remember it was open, so the click does not reopen it.
+        menuPressed(s) {
+          this.menuWasOpen = this.menuOpen() && this.menuRow.id === s.id;
+        },
+
+        toggleMenu(s, button) {
+          const wasOpen = this.menuWasOpen || (this.menuOpen() && this.menuRow.id === s.id);
+          this.menuWasOpen = false;
+          this.closeMenu();
+          if (wasOpen) return;
+          this.menuRow = s;
+          const menu = this.$refs.rowMenu;
+          menu.showPopover();
+          this.$nextTick(() => { // once it shows this row's choice, for its size
+            const at = button.getBoundingClientRect();
+            const below = at.bottom + 4 + menu.offsetHeight <= window.innerHeight;
+            menu.style.top = `${below ? at.bottom + 4 : at.top - 4 - menu.offsetHeight}px`;
+            menu.style.left = `${Math.max(8, at.right - menu.offsetWidth)}px`;
+          });
+        },
+
+        async flagCompetition(s) {
+          this.closeMenu();
+          const id = s.session ?? s.id;
+          try {
+            this.competitions[id] = await competitionApi(id, 'POST');
+          } catch (err) {
+            alert(`La séance n'a pas pu être marquée comme compétition (${err.message}).`);
+          }
+        },
+
+        async unflagCompetition(s) {
+          this.closeMenu();
+          const id = s.session ?? s.id;
+          const { name, url, ranking, file } = this.competitions[id];
+          if ((name || url || ranking || file)
+              && !confirm('Les informations de compétition de cette séance et son fichier de résultats seront supprimés. Continuer ?')) return;
+          try {
+            await competitionApi(id, 'DELETE');
+            delete this.competitions[id];
+          } catch (err) {
+            alert(`La compétition n'a pas pu être retirée (${err.message}).`);
+          }
+        },
+
+        openDetails(s) {
+          const saved = this.competitionOf(s);
+          const { name, url, ranking } = saved;
+          const editing = { name: !name, url: !url, ranking: !ranking };
+          const title = `${s.label} · ${s.show.date}${s.city ? ` · ${s.city}` : ''}`;
+          this.details = {
+            id: s.session ?? s.id, title, name, url, ranking, editing, saved, busy: '', error: '',
+            urlFrom: saved.competition, urlTyped: false, search: { open: false, typed: false, active: -1 },
+          };
+          this.$nextTick(() => this.$refs.details.showModal());
+        },
+
+        editField(field) {
+          this.details.editing[field] = true;
+          this.$nextTick(() => document.getElementById(`competition-${field}`).select()); // focuses it too
+        },
+
+        // Picking a competition changes the texts without any input showing.
+        canSave() {
+          const d = this.details;
+          return COMPETITION_FIELDS.some((f) => d.editing[f] || d[f] !== d.saved[f]);
+        },
+
+        // Every competition once, by name, whatever the number of sessions.
+        knownCompetitions() {
+          const named = Object.values(this.competitions).filter((c) => c.competition);
+          return [...new Map(named.map((c) => [c.competition, c])).values()]
+            .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+        },
+
+        // All of them until something is typed: the name being changed would hide the others.
+        competitionMatches() {
+          const { name, search } = this.details;
+          const words = search.typed ? plain(name).split(/\s+/) : [];
+          return this.knownCompetitions().filter((c) => words.every((word) => plain(c.name).includes(word)));
+        },
+
+        isNewName() {
+          const { name } = this.details;
+          return Boolean(name.trim()) && !this.knownCompetitions().some((c) => sameName(c.name, name));
+        },
+
+        openSearch(typed) {
+          const { search } = this.details;
+          if (search.open && !typed) return;
+          Object.assign(search, { open: true, typed, active: -1 });
+        },
+
+        searchKey(event) {
+          const { search } = this.details;
+          const matches = this.competitionMatches();
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (!search.open) this.openSearch(false);
+            else if (matches.length) {
+              const step = event.key === 'ArrowDown' ? 1 : -1;
+              search.active = search.active < 0 && step < 0 ? matches.length - 1
+                : (search.active + step + matches.length) % matches.length;
+            }
+            this.$nextTick(() => document.getElementById(`competition-option-${search.active}`)
+              ?.scrollIntoView({ block: 'nearest' }));
+          } else if (event.key === 'Enter' && search.open && matches[search.active]) {
+            event.preventDefault(); // or it would save
+            this.pickCompetition(matches[search.active]);
+          } else if (event.key === 'Escape' && search.open) {
+            event.preventDefault(); // or it would close the popup
+            search.open = false;
+          }
+        },
+
+        pickCompetition(c) {
+          const d = this.details;
+          const popup = this.$refs.details; // the option picked, which $refs starts from, goes
+          d.search.open = false;
+          d.name = c.name;
+          d.editing.name = false;
+          this.takeUrl(c);
+          this.$nextTick(() => popup.querySelector('.field-pen')?.focus());
+        },
+
+        // The website goes with the competition; one just typed only fills a gap.
+        takeUrl(c) {
+          const d = this.details;
+          if (d.urlFrom === c.competition || (d.urlTyped && !c.url)) return;
+          Object.assign(d, { url: c.url, urlFrom: c.competition, urlTyped: false });
+          d.editing.url = !c.url;
+        },
+
+        /* Once the name is typed: an existing one is that competition, as if
+         * picked. A new one replaces the name of a competition only this
+         * session has, whose website stays; otherwise it is another one. */
+        settleName() {
+          const d = this.details;
+          if (!d) return; // the popup closed with the input focused
+          d.search.open = false;
+          const known = this.knownCompetitions().find((c) => sameName(c.name, d.name));
+          if (known) return this.takeUrl(known);
+          const uses = Object.values(this.competitions).filter((c) => c.competition === d.urlFrom).length;
+          if (!d.name.trim() || !d.urlFrom || d.urlTyped || (d.urlFrom === d.saved.competition && uses === 1)) return;
+          Object.assign(d, { url: '', urlFrom: null });
+          d.editing.url = true;
+        },
+
+        /* Run one of the popup's requests, `busy` saying what it is. True when
+         * it went through; the texts being typed are left alone. */
+        async changeDetails(busy, method, path, options) {
+          const details = this.details; // the popup may be closed meanwhile
+          details.busy = busy;
+          details.error = '';
+          try {
+            const saved = await competitionApi(details.id, method, path, options);
+            details.saved = this.competitions[details.id] = saved;
+            // The name and website are common to every session of the competition.
+            for (const other of Object.values(this.competitions)) {
+              if (saved.competition && other.competition === saved.competition) {
+                Object.assign(other, { name: saved.name, url: saved.url });
+              }
+            }
+            return true;
+          } catch (err) {
+            details.error = err.message;
+            return false;
+          } finally {
+            details.busy = '';
+          }
+        },
+
+        async saveDetails() {
+          this.settleName(); // Enter saves without leaving the input
+          const details = this.details;
+          const { name, url, ranking } = details;
+          const saved = await this.changeDetails('Enregistrement…', 'PUT', '', {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, url, ranking }),
+          });
+          if (saved && this.details === details) this.$refs.details.close();
+        },
+
+        fileUrl() {
+          return `/api/sessions/${this.details.id}/competition/file?v=${this.details.saved.file.version}`;
+        },
+
+        async uploadFile(input) {
+          const [file] = input.files;
+          input.value = ''; // so picking the same file again counts as a change
+          if (!file) return;
+          if (file.size > MAX_RESULTS_BYTES) {
+            this.details.error = 'Le fichier dépasse 10 Mo.';
+            return;
+          }
+          const body = new FormData();
+          body.append('file', file);
+          await this.changeDetails('Envoi du fichier…', 'POST', '/file', { body });
+        },
+
+        async deleteFile() {
+          if (!confirm('Supprimer le fichier de résultats ?')) return;
+          await this.changeDetails('Suppression…', 'DELETE', '/file');
         },
 
         /* ---------- one session's route ---------- */

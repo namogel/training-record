@@ -1,4 +1,4 @@
-"""Send the local sessions, routes and heatmap lines to the Fly.io database:
+"""Send the local sessions, routes, heatmap lines and competitions to the Fly.io database:
 fly_import the other way round.
 
     python -m training.fly_export push
@@ -10,8 +10,8 @@ this file, and runs the merge there (the `apply` command), then deletes both.
 Before a real merge it backs the live database up on the volume, as
 /data/backup-before-export-YYYYMMDD-HHMMSS.sqlite3 (delete old ones by hand).
 
-The export holds the sessions, places, routes and heatmap lines, and only
-the usernames of the accounts: no passwords, logins nor Polar tokens. On Fly:
+The export holds the sessions, places, routes, heatmap lines and competitions,
+and only the usernames of the accounts: no passwords, logins nor Polar tokens. On Fly:
 
 - users are matched by username; local users with no account there are skipped;
 - sessions are matched by their Polar ids (polar_id, accesslink_id): new ones
@@ -22,7 +22,10 @@ the usernames of the accounts: no passwords, logins nor Polar tokens. On Fly:
   that is no longer in the local database. Sessions Fly synced after that
   dump are not in it, so they stay;
 - places are matched by their coordinates; routes replace Fly's only when
-  fetched later; heatmap lines go with the route they were built from.
+  fetched later; heatmap lines go with the route they were built from;
+- competitions are matched by name, and their details follow their session,
+  results file included: the side edited last wins (merge_competitions).
+  Unflagging a session is not copied: do it on both sides.
 
 Nothing else is copied: not the accounts, logins, nor polar_account.
 
@@ -42,6 +45,11 @@ from pathlib import Path
 
 SESSION_KEYS = ("polar_id", "accesslink_id")
 HEATMAP = "training_route_heatmap"
+COMPETITION = "competition"
+PARTICIPATION = "training_competition"
+# Newer than the rest: either database may not have them yet. In the order to
+# create them, as the last refers to the one before.
+OPTIONAL_TABLES = (HEATMAP, COMPETITION, PARTICIPATION)
 REMOTE_DIR = "/tmp"
 
 
@@ -67,12 +75,13 @@ def build_export(target: Path, base: Path | None) -> int:
             );
             """
         )
-        heatmap_sql = conn.execute(
-            "SELECT sql FROM main.sqlite_master WHERE type = 'table' AND name = ?", (HEATMAP,)
-        ).fetchone()
-        if heatmap_sql:  # its definition too: Fly may not have the table yet
-            conn.execute(f"CREATE TABLE out.{HEATMAP} AS SELECT * FROM main.{HEATMAP}")
-            conn.execute("INSERT INTO out.export_meta VALUES ('heatmap_sql', ?)", heatmap_sql)
+        for table in OPTIONAL_TABLES:
+            sql = conn.execute(
+                "SELECT sql FROM main.sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+            if sql:  # its definition too: Fly may not have the table yet
+                conn.execute(f"CREATE TABLE out.{table} AS SELECT * FROM main.{table}")
+                conn.execute("INSERT INTO out.export_meta VALUES (?, ?)", (f"sql:{table}", sql[0]))
         if base:
             conn.execute("ATTACH DATABASE ? AS base", (f"file:{base}?mode=ro",))
             conn.execute(
@@ -121,6 +130,78 @@ def push(usernames: list[str], *, dry_run: bool) -> None:
             _fly("ssh", "console", "--machine", machine, "-C", f"rm -f {remote_export} {remote_script}")
 
 
+# --- The merge of competitions, both ways (fly_import uses it too) ---
+
+
+def merge_competitions(
+    src: sqlite3.Connection, dst: sqlite3.Connection, src_user: int, dst_user: int, session_ids: dict[int, int]
+) -> int:
+    """Copy a user's competitions from src to dst, within dst's transaction;
+    returns how many sessions got their details from src.
+
+    session_ids gives dst's id for each of src's sessions. Of a competition, or
+    a session's details, that both have, the one updated last is kept.
+    """
+    if not all(_has_table(conn, table) for conn in (src, dst) for table in (COMPETITION, PARTICIPATION)):
+        return 0
+
+    # Same name whatever the case, as in competitions.py. Compared here: SQLite
+    # only ignores the case of unaccented letters.
+    known = {
+        row["name"].casefold(): row["id"]
+        for row in dst.execute(f"SELECT id, name FROM {COMPETITION} WHERE user_id = ?", (dst_user,))
+    }
+    theirs = {row["id"]: row for row in src.execute(f"SELECT * FROM {COMPETITION} WHERE user_id = ?", (src_user,))}
+    for row in theirs.values():
+        if row["name"].casefold() in known:
+            dst.execute(
+                f"UPDATE {COMPETITION} SET name = ?, url = ?, updated_at = ? WHERE id = ? AND updated_at < ?",
+                (row["name"], row["url"], row["updated_at"], known[row["name"].casefold()], row["updated_at"]),
+            )
+
+    def competition_id(src_id: int | None) -> int | None:
+        if src_id is None:
+            return None
+        row = theirs[src_id]
+        key = row["name"].casefold()
+        if key not in known:
+            known[key] = dst.execute(
+                f"INSERT INTO {COMPETITION} (user_id, name, url, updated_at) VALUES (?, ?, ?, ?)",
+                (dst_user, row["name"], row["url"], row["updated_at"]),
+            ).lastrowid
+        return known[key]
+
+    cols = [
+        c for c in _columns(src, PARTICIPATION)
+        if c in _columns(dst, PARTICIPATION) and c not in ("session_id", "competition_id")
+    ]
+    copied = 0
+    for src_session, dst_session in session_ids.items():
+        # The date first, so the file is only read when it is to be copied.
+        stamp = src.execute(f"SELECT updated_at FROM {PARTICIPATION} WHERE session_id = ?", (src_session,)).fetchone()
+        if stamp is None or dst.execute(
+            f"SELECT 1 FROM {PARTICIPATION} WHERE session_id = ? AND updated_at >= ?",
+            (dst_session, stamp["updated_at"]),
+        ).fetchone():
+            continue
+        row = src.execute(f"SELECT * FROM {PARTICIPATION} WHERE session_id = ?", (src_session,)).fetchone()
+        dst.execute(
+            f"INSERT INTO {PARTICIPATION} ({', '.join(cols)}, competition_id, session_id)"
+            f" VALUES ({', '.join('?' * (len(cols) + 2))})"
+            " ON CONFLICT (session_id) DO UPDATE SET competition_id = excluded.competition_id, "
+            + ", ".join(f"{c} = excluded.{c}" for c in cols),
+            [*(row[c] for c in cols), competition_id(row["competition_id"]), dst_session],
+        )
+        copied += 1
+    # One renamed on the other side, now that its sessions have moved to the new name.
+    dst.execute(
+        f"DELETE FROM {COMPETITION} WHERE user_id = ? AND id NOT IN"
+        f" (SELECT competition_id FROM {PARTICIPATION} WHERE competition_id IS NOT NULL)",
+        (dst_user,),
+    )
+    return copied
+
+
 # --- On the machine: the merge ---
 
 
@@ -152,14 +233,14 @@ def apply(export: Path, usernames: list[str], *, dry_run: bool, db_path: str | N
         if c in _columns(dst, "training_trainingsession") and c not in ("id", "user_id", "place_id")
     ]
     place_cols = [c for c in _columns(src, "training_place") if c in _columns(dst, "training_place") and c != "id"]
-    heatmap_sql = src.execute("SELECT value FROM export_meta WHERE key = 'heatmap_sql'").fetchone()
 
     dst.execute("BEGIN IMMEDIATE")
     try:
-        if heatmap_sql and not _has_table(dst, HEATMAP):
-            print(f"Creating {HEATMAP}")
-            dst.execute(heatmap_sql[0])
-        copy_heatmap = heatmap_sql is not None
+        for table in OPTIONAL_TABLES:
+            if _has_table(src, table) and not _has_table(dst, table):
+                print(f"Creating {table}")
+                dst.execute(src.execute("SELECT value FROM export_meta WHERE key = ?", (f"sql:{table}",)).fetchone()[0])
+        copy_heatmap = _has_table(src, HEATMAP)
 
         place_ids: dict[int, int] = {}  # local id -> Fly id
 
@@ -193,6 +274,7 @@ def apply(export: Path, usernames: list[str], *, dry_run: bool, db_path: str | N
                 continue
             user_id = fly_users[username]
             added = updated = same = routes = lines = skipped = 0
+            session_ids: dict[int, int] = {}  # local id -> Fly id
             for session in src.execute(
                 "SELECT * FROM training_trainingsession WHERE user_id = ? ORDER BY started_at",
                 (local_users[username],),
@@ -225,6 +307,7 @@ def apply(export: Path, usernames: list[str], *, dry_run: bool, db_path: str | N
                         updated += 1
                     else:
                         same += 1
+                session_ids[session["id"]] = fly_id
                 route = src.execute(
                     "SELECT segments, fetched_at FROM training_route WHERE session_id = ?", (session["id"],)
                 ).fetchone()
@@ -250,6 +333,7 @@ def apply(export: Path, usernames: list[str], *, dry_run: bool, db_path: str | N
                         (fly_id, heat["lines"], heat["fetched_at"], fly_id, heat["fetched_at"]),
                     ).rowcount
 
+            details = merge_competitions(src, dst, local_users[username], user_id, session_ids)
             deleted = []
             for gone in src.execute("SELECT * FROM export_deleted WHERE username = ?", (username,)):
                 keys = [(k, gone[k]) for k in SESSION_KEYS if gone[k] is not None]
@@ -259,7 +343,8 @@ def apply(export: Path, usernames: list[str], *, dry_run: bool, db_path: str | N
                         deleted.append(f"{gone['started_at'][:10]} {gone['sport']}")
             print(
                 f"{username}: {added} sessions added, {updated} updated, {same} unchanged,"
-                f" {len(deleted)} deleted, {routes} routes and {lines} heatmap lines copied"
+                f" {len(deleted)} deleted, {routes} routes, {lines} heatmap lines"
+                f" and {details} competitions copied"
                 + (f", {skipped} skipped" if skipped else "")
             )
             for what in deleted:
@@ -278,7 +363,7 @@ def apply(export: Path, usernames: list[str], *, dry_run: bool, db_path: str | N
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Copy the local sessions, routes and heatmap lines to Fly.io")
+    parser = argparse.ArgumentParser(description="Copy the local sessions, routes, heatmap lines and competitions to Fly.io")
     commands = parser.add_subparsers(dest="command", required=True)
     push_cmd = commands.add_parser("push", help="export the local database and merge it into Fly's")
     apply_cmd = commands.add_parser("apply", help="(on the machine) merge an export into the database")

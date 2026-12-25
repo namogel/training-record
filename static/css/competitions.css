@@ -1,0 +1,60 @@
+/* The competitions page: a bar of filters and one table, grouped by competition. */
+.comp-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.25rem; }
+.comp-filters input, .comp-filters select {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font: inherit;
+  color: var(--ink);
+}
+.comp-filters input { width: min(20rem, 100%); }
+.comp-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.comp-order { display: flex; align-items: center; gap: 0.4rem; margin-left: auto; color: var(--muted); }
+.comp-count { margin: 0.75rem 0 0.5rem; font-size: 0.85rem; }
+
+/* The page is only this table: it takes the height left, and its last column has
+   nothing to keep in view when scrolling sideways. */
+main .table-wrap { max-height: max(20rem, calc(100vh - 11rem)); }
+.comp-table thead th:last-child, .comp-table tbody td:last-child { right: auto; padding-left: 0.75rem; }
+.comp-table a { color: var(--accent); text-decoration: none; }
+.comp-table a:hover { text-decoration: underline; }
+.comp-table td, .comp-name { vertical-align: top; }
+.comp-name {
+  min-width: 14rem; /* room for the edited name, so the columns stay put */
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  font-weight: 600;
+}
+.comp-name small { display: block; color: var(--muted); font-size: 0.78rem; font-weight: 400; }
+.comp-title { display: flex; align-items: flex-start; gap: 0.3rem; }
+.comp-title .field-pen { margin-block: -0.15rem; } /* no taller than the text */
+.comp-edit { display: grid; gap: 0.4rem; font-weight: 400; }
+.comp-edit input {
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  color: var(--ink);
+}
+.comp-edit input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.comp-edit p { margin: 0; font-size: 0.78rem; overflow-wrap: anywhere; }
+.comp-edit-actions { display: flex; gap: 0.4rem; }
+.comp-edit button {
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--ink);
+  cursor: pointer;
+}
+.comp-edit button:hover { border-color: var(--accent); }
+.comp-edit button.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
+.comp-edit button:disabled { opacity: 0.55; cursor: default; }
+.comp-legs { text-decoration: underline dotted var(--muted); text-underline-offset: 0.25em; cursor: help; }
+.comp-ranking { font-weight: 600; font-variant-numeric: tabular-nums; }
+.comp-links { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
