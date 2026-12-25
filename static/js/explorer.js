@@ -134,7 +134,11 @@
     return {
       hasBbox: !!box,
       period: (s) => !from || (s.date >= from && s.date <= to),
-      sport: (s) => !sports.size || sports.has(s.sport),
+      // A triathlon's leg comes up when filtering on its sport, unless the
+      // whole triathlon does too, or it would count twice.
+      sport: (s) => (s.parent
+        ? sports.has(s.sport) && !sports.has(s.parent)
+        : !sports.size || sports.has(s.sport)),
       ranges: (s) => ranges.every(function (r) {
         const v = r.value(s);
         if (r.min !== null && (v == null || v < r.min)) return false;
@@ -166,28 +170,71 @@
     };
   }
 
+  const LEG_ORDER = ['SWIMMING', 'CYCLING', 'RUNNING'];
+
   /* Stats cards, which double as the sport filter.
    *
    * A selected sport keeps its card even at zero sessions, otherwise it could
    * not be unticked once other filters had emptied it. Each card wears its
    * sport's colour in the volume chart.
+   *
+   * Grouped sports share one card, with a part for each of them, even those
+   * without sessions, so the card keeps its shape as the filters change.
+   * A triathlon's card shows the totals of its legs by sport: only figures,
+   * highlighted when their sport is picked, as it then counts them.
    */
-  function sportCards(rows, selected, labels, series) {
-    const groups = new Map();
+  function sportCards(rows, selected, labels, series, groups) {
+    const bySport = new Map();
     for (const s of rows) {
-      if (!groups.has(s.sport)) groups.set(s.sport, []);
-      groups.get(s.sport).push(s);
+      if (!bySport.has(s.sport)) bySport.set(s.sport, []);
+      bySport.get(s.sport).push(s);
     }
-    for (const sport of selected) if (!groups.has(sport)) groups.set(sport, []);
-    return [...groups]
-      .map(([sport, group]) => ({
-        sport,
+    for (const sport of selected) if (!bySport.has(sport)) bySport.set(sport, []);
+    for (const s of rows) if (s.parent && !bySport.has(s.parent)) bySport.set(s.parent, []);
+
+    // Picked through their sport, unless the whole triathlons are.
+    const legCards = (parent) => LEG_ORDER
+      .map((sport) => ({ sport, legs: rows.filter((s) => s.parent === parent && s.sport === sport) }))
+      .filter(({ legs }) => legs.length)
+      .map(({ sport, legs }) => ({
+        key: sport,
         label: labels[sport],
         color: series.get(sport).color,
-        selected: selected.includes(sport),
-        ...totalsOf(group),
-      }))
-      .sort((a, b) => b.count - a.count || collator.compare(a.label, b.label));
+        state: selected.includes(parent) || !selected.length ? '' : selected.includes(sport) ? 'on' : 'off',
+        ...totalsOf(legs),
+      }));
+
+    const byCount = (a, b) => b.count - a.count || collator.compare(a.label, b.label);
+    const card = (sport) => ({
+      key: sport,
+      sports: [sport],
+      label: labels[sport],
+      colors: [series.get(sport).color],
+      selected: selected.includes(sport),
+      parts: [],
+      legs: legCards(sport),
+      fromLegs: (bySport.get(sport) || []).filter((s) => s.parent).length,
+      ...totalsOf(bySport.get(sport) || []),
+    });
+    const cards = [];
+    for (const group of groups) {
+      if (!group.some((sport) => bySport.has(sport))) continue;
+      const parts = group.map(card).sort(byCount);
+      cards.push({
+        key: group.join('+'),
+        sports: group,
+        label: parts.map((p) => p.label).join(' + '),
+        colors: [...new Set(parts.flatMap((p) => p.colors))],
+        selected: parts.every((p) => p.selected),
+        parts,
+        legs: [],
+        fromLegs: parts.reduce((n, p) => n + p.fromLegs, 0),
+        ...totalsOf(group.flatMap((sport) => bySport.get(sport) || [])),
+      });
+    }
+    const grouped = new Set(groups.flat());
+    for (const sport of bySport.keys()) if (!grouped.has(sport)) cards.push(card(sport));
+    return cards.sort(byCount);
   }
 
   /* One marker per city, sized by how many sessions started there. Places are
@@ -944,16 +991,30 @@
   }
 
   /* ---------- rows ---------- */
+  /* A triathlon's legs as rows of their own: the session's, with the leg's
+   * figures. Only filtering on their sport brings them up. */
+  function legRows(row) {
+    return row.legs.map((leg) => ({
+      ...row,
+      ...leg,
+      id: `${row.id}-${leg.leg}`,
+      session: row.id,
+      parent: row.sport,
+    }));
+  }
+
   function prepare(row, places, labels) {
     const place = places[row.place];
     const [y, m, d] = row.date.split('-');
+    const label = row.parent ? `${labels[row.sport]} (${labels[row.parent].toLowerCase()})` : labels[row.sport];
     return Object.freeze({
       ...row,
       year: Number(y),
-      label: labels[row.sport],
+      label,
       city: place ? place.city : null,
       departement: place ? place.departement : null,
       show: {
+        sport: label,
         date: `${d}/${m}/${y}`,
         duration: hms(row.duration),
         distance: km(row.distance),
@@ -998,8 +1059,11 @@
       // Leaflet's objects in proxies would only slow them down (or break them).
       // Rows are also frozen, which keeps Alpine from proxying them later.
       let all = [];
+      let subRows = new Map(); // triathlon id -> its legs, as rows under it in the table
+      let rows = []; // every session and every triathlon leg, newest first
       let places = {};
       let labels = {};
+      let sportGroups = []; // lists of sports shown as one card
       let map = null;
       let mapboxToken = ''; // from the server, with the sessions
       let markers = null;
@@ -1049,7 +1113,7 @@
         km, metres, hms,
         filters: null,
         results: {
-          sessions: [], cards: [], totals: emptyTotals(), hiddenWithoutGps: 0, points: [],
+          sessions: [], rows: [], cards: [], totals: emptyTotals(), hiddenWithoutGps: 0, points: [],
           chart: { title: '', series: [] },
         },
 
@@ -1124,12 +1188,23 @@
           const data = await response.json();
           places = data.places;
           labels = data.sports;
+          // Only the sports practised: one left alone gets a plain card.
+          sportGroups = data.sport_groups
+            .map((group) => group.filter((sport) => sport in labels))
+            .filter((group) => group.length > 1);
           all = data.sessions.map((row) => prepare(row, places, labels));
+          const legs = data.sessions.flatMap(legRows).map((row) => prepare(row, places, labels));
+          subRows = new Map();
+          for (const leg of legs) {
+            const sub = Object.freeze({ ...leg, sub: true, show: { ...leg.show, sport: labels[leg.sport] } });
+            subRows.set(leg.session, [...(subRows.get(leg.session) || []), sub]);
+          }
+          rows = [...all, ...legs].sort((a, b) => b.ts - a.ts);
           this.today = data.today;
           mapboxToken = data.mapbox_token || '';
           const first = Math.min(...all.map((s) => s.year), Number(data.today.slice(0, 4)));
           this.years = Array.from({ length: Number(data.today.slice(0, 4)) - first + 1 }, (_, i) => first + i);
-          series = sportSeries(all, labels);
+          series = sportSeries(rows, labels);
           dataVersion += 1;
         },
 
@@ -1245,7 +1320,7 @@
           // Each facet ignores its own filter: the cards every sport, the
           // calendar and the chart the picked period, the GPS notice the map
           // viewport.
-          for (const s of all) {
+          for (const s of rows) {
             const period = c.period(s), sport = c.sport(s), ranges = c.ranges(s), bbox = c.bbox(s);
             if (period && sport && ranges && bbox) sessions.push(s);
             if (period && ranges && bbox) sportPool.push(s);
@@ -1257,10 +1332,12 @@
           const points = mapPoints(sessions, places);
           calendarRows = calendarPool;
           this.bounds = sliderBounds(sliderPool);
+          const sorted = sortRows(sessions, this.filters.order);
           this.results = {
-            sessions: sortRows(sessions, this.filters.order),
-            cards: sportCards(sportPool, this.filters.sports, labels, series),
-            totals: totalsOf(sportPool),
+            sessions: sorted,
+            rows: sorted.flatMap((s) => [s, ...(subRows.get(s.id) || [])]), // the table's
+            cards: sportCards(sportPool, this.filters.sports, labels, series, sportGroups),
+            totals: totalsOf(sportPool.filter((s) => !s.parent)), // a triathlon counts once
             hiddenWithoutGps,
             points,
             chart: this.results.chart,
@@ -1401,16 +1478,22 @@
         step: (name) => RANGES[name].step,
 
         /* ---------- sport cards ---------- */
-        toggleSport(sport) {
-          const sports = this.filters.sports;
-          this.filters.sports = sports.includes(sport)
-            ? sports.filter((s) => s !== sport)
-            : [...sports, sport];
+        // A group's card picks all of its sports, or drops them once all are picked.
+        toggleCard(card) {
+          const others = this.filters.sports.filter((s) => !card.sports.includes(s));
+          this.filters.sports = card.selected ? others : [...others, ...card.sports];
         },
 
         cardClass(card) {
           if (card.selected) return 'on';
-          return this.filters.sports.length ? 'off' : '';
+          const picked = this.filters.sports;
+          return picked.length && !card.sports.some((s) => picked.includes(s)) ? 'off' : '';
+        },
+
+        cardTitle(card) {
+          const legs = card.fromLegs
+            ? ` (dont ${card.fromLegs} étape${card.fromLegs > 1 ? 's' : ''} de triathlon)` : '';
+          return `${card.selected ? 'Retirer' : 'Filtrer sur'} ${card.label.toLowerCase()}${legs}`;
         },
 
         /* ---------- table ---------- */
@@ -1671,7 +1754,8 @@
           let lines = routeCache.get(s.id);
           if (!lines) {
             try {
-              const response = await fetch(`/api/sessions/${s.id}/route.json`);
+              const response = await fetch(s.parent
+                ? `/api/sessions/${s.session}/route.json?leg=${s.leg}` : `/api/sessions/${s.id}/route.json`);
               if (response.status === 401) return toLogin();
               const body = await response.json().catch(() => ({}));
               if (!response.ok) throw new Error(body.message || `HTTP ${response.status}`);

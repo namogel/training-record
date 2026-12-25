@@ -42,6 +42,8 @@ def _timestamp_text(value: dt.datetime) -> str:
 sqlite3.register_adapter(dt.datetime, _timestamp_text)
 sqlite3.register_adapter(dt.date, dt.date.isoformat)
 sqlite3.register_adapter(dt.timedelta, dt.timedelta.total_seconds)
+sqlite3.register_adapter(list, json.dumps)
+sqlite3.register_converter("json", json.loads)
 sqlite3.register_converter("timestamp", lambda b: dt.datetime.fromisoformat(b.decode()))
 sqlite3.register_converter("date", lambda b: dt.date.fromisoformat(b.decode()))
 sqlite3.register_converter("duration", lambda b: dt.timedelta(seconds=float(b)))
@@ -94,8 +96,16 @@ def now() -> dt.datetime:
 def init() -> None:
     with connect() as conn:
         _add_session_owner(conn)
+        _add_session_legs(conn)
         conn.executescript(SCHEMA.read_text())
         _move_polar_token(conn)
+
+
+def _add_session_legs(conn: sqlite3.Connection) -> None:
+    """For a database from before legs were stored; `training.sync --all` fills them."""
+    columns = _columns(conn, "training_trainingsession")
+    if columns and "legs" not in columns:
+        conn.execute("ALTER TABLE training_trainingsession ADD COLUMN legs json")
 
 
 # --- From one user to several ---

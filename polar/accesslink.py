@@ -233,6 +233,17 @@ def parse_session(payload: dict[str, Any], catalog: dict[str, tuple[str, str]]) 
     ascents = [_number(e.get("ascentMeters")) for e in exercises]
     descents = [_number(e.get("descentMeters")) for e in exercises]
 
+    legs = [
+        {
+            "sport": catalog.get(str((e.get("sport") or {}).get("id", "")), ("", ""))[0],
+            "start": e.get("startTime"),  # local wall-clock time
+            "duration_s": ms / 1000 if (ms := _number(e.get("durationMillis"))) is not None else None,
+            "distance_m": _number(e.get("distanceMeters")),
+            "ascent_m": _number(e.get("ascentMeters")),
+        }
+        for e in exercises
+    ]
+
     return {
         "accesslink_id": payload["identifier"]["id"],
         "exercise_id": str((first.get("identifier") or {}).get("id", "")),
@@ -256,6 +267,7 @@ def parse_session(payload: dict[str, Any], catalog: dict[str, tuple[str, str]]) 
         "device": (payload.get("product") or {}).get("modelName") or None,
         "note": None,
         "name": payload.get("name") or None,
+        "legs": legs if len(legs) > 1 else None,
     }
 
 

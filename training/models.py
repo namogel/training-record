@@ -40,6 +40,21 @@ SPORT_LABELS_FR = {
     "OTHER_OUTDOOR": "Autre (extérieur)",
 }
 
+# Sports the explorer shows as one tile, with a smaller one for each inside.
+# A sport can be in one group at most.
+SPORT_GROUPS = [
+    ["RUNNING", "TRAIL_RUNNING"],
+]
+
+# A triathlon's legs have sports of their own: the usual sport each stands for.
+TRIATHLON_LEGS = {
+    "TRIATHLON_SWIMMING": "SWIMMING",
+    "TRIATHLON_CYCLING": "CYCLING",
+    "TRIATHLON_RUNNING": "RUNNING",
+}
+# Shorter ones come from pressing the watch's button by mistake.
+MIN_LEG_SECONDS = 60
+
 
 def sport_label(value: str | None) -> str:
     """Polar's sport code as a French label, used by the explorer's data and the session model."""
@@ -116,6 +131,7 @@ class TrainingSession:
     device: str = ""
     name: str = ""
     note: str = ""
+    legs: list[dict] | None = None  # a multisport session's exercises, see parse_session
 
     created_at: dt.datetime | None = None
     updated_at: dt.datetime | None = None
@@ -136,6 +152,20 @@ class TrainingSession:
     @property
     def sport_display(self) -> str:
         return sport_label(self.sport)
+
+    @property
+    def triathlon_legs(self) -> list[dict]:
+        """The legs under their usual sport, without the accidental ones; [] for other sports.
+
+        `index` is the leg's place in `legs`.
+        """
+        if self.sport != "TRIATHLON":
+            return []
+        return [
+            {**leg, "index": index, "sport": TRIATHLON_LEGS.get(leg["sport"], leg["sport"])}
+            for index, leg in enumerate(self.legs or [])
+            if (leg["duration_s"] or 0) >= MIN_LEG_SECONDS
+        ]
 
     @property
     def distance_km(self) -> float | None:

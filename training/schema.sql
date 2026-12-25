@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS training_trainingsession (
     device TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
+    -- A multisport session's exercises in order, as polar.accesslink.parse_session
+    -- gives them; NULL for a single sport, or if not synced since this was added.
+    legs json,
 
     created_at timestamp NOT NULL,
     updated_at timestamp NOT NULL

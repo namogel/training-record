@@ -23,9 +23,9 @@ from polar.accesslink import AccessLinkError
 
 from . import auth
 from .db import PROJECT_ROOT, connect
-from .models import TrainingSession, sessions, sport_label
+from .models import SPORT_GROUPS, TrainingSession, sessions, sport_label
 from .polar_token import DbTokenStore, PolarAccountTaken
-from .routes import RouteNotFound, fetch_missing_routes, heatmap_routes, missing_routes, session_route
+from .routes import RouteNotFound, fetch_missing_routes, heatmap_routes, leg_route, missing_routes, session_route
 from .sync import EARLIEST, import_step, sync
 
 # Here rather than under __main__, so the sync's progress also shows in gunicorn's logs.
@@ -314,6 +314,27 @@ def _session_row(session: TrainingSession) -> dict:
         "lon": _round(session.longitude, 5),
         "place": session.place_id,
         "polar_url": session.polar_url,
+        "legs": [_leg_row(session, leg) for leg in session.triathlon_legs],
+    }
+
+
+def _leg_row(session: TrainingSession, leg: dict) -> dict:
+    """What sets a triathlon's leg apart from its session, for the page to list
+    it as a session of its own when filtering on the leg's sport."""
+    started = dt.datetime.fromisoformat(leg["start"]) if leg["start"] else session.started_local
+    duration, distance = leg["duration_s"], leg["distance_m"]
+    return {
+        "leg": leg["index"],
+        "ts": int((session.started_at + (started - session.started_local)).timestamp()),
+        "date": started.date().isoformat(),
+        "time": f"{started:%H:%M}",
+        "sport": leg["sport"],
+        "pace": leg["sport"] == "RUNNING",
+        "duration": round(duration, 1),
+        "distance": _round(distance, 2),
+        "speed": round(distance / duration * 3.6, 3) if distance else None,
+        "ascent": _round(leg["ascent_m"], 2),
+        "calories": None,
     }
 
 
@@ -332,7 +353,7 @@ def session_data():
             " WHERE id IN (SELECT place_id FROM training_trainingsession WHERE user_id = ?)",
             (g.user.id,),
         ).fetchall()
-        sports = {s.sport for s in rows}
+        sports = {s.sport for s in rows} | {leg["sport"] for s in rows for leg in s.triathlon_legs}
     return {
         "sessions": [_session_row(s) for s in rows],
         "places": {
@@ -340,6 +361,7 @@ def session_data():
             for id, city, departement, lat, lon in places
         },
         "sports": {code: sport_label(code) for code in sports if code},
+        "sport_groups": SPORT_GROUPS,
         "today": dt.date.today().isoformat(),
         "mapbox_token": MAPBOX_TOKEN,
     }
@@ -350,7 +372,9 @@ def session_route_data(session_id: int):
     """The session's GPS track as lines of [lat, lon], for the map.
 
     The first time, it comes from Polar (a second or so), then from the database.
+    With `?leg=N`, only that leg of a triathlon.
     """
+    leg = request.args.get("leg", type=int)
     with connect() as conn:
         found = sessions(conn, "id = ? AND user_id = ?", (session_id, g.user.id))
         if not found:
@@ -363,6 +387,8 @@ def session_route_data(session_id: int):
         except AccessLinkError as exc:
             logger.warning("route of session %s failed: %s", session_id, exc)
             return {"message": str(exc)}, 502
+    if leg is not None:
+        segments = leg_route(found[0], segments, leg)
     return {"segments": segments}
 
 

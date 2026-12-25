@@ -28,6 +28,7 @@ COMMON_FIELDS = (
     "hr_max",
     "latitude",
     "longitude",
+    "legs",
 )
 
 

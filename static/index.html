@@ -63,17 +63,38 @@
             <span x-text="`${metres(results.totals.ascent)} m D+`"></span>
             <span x-text="hms(results.totals.duration)"></span>
           </button>
-          <template x-for="card in results.cards" :key="card.sport">
-            <button type="button" class="stat" :class="cardClass(card)" :aria-pressed="String(card.selected)"
-                    :title="`${card.selected ? 'Retirer' : 'Filtrer sur'} ${card.label.toLowerCase()}`"
-                    @click="toggleSport(card.sport)">
-              <span class="stat-name"><i class="swatch" :style="{ background: card.color }"></i><span
-                    x-text="card.label"></span></span>
-              <b x-text="card.count"></b>
-              <span x-text="`${km(card.distance)} km`"></span>
-              <span x-text="`${metres(card.ascent)} m D+`"></span>
-              <span x-text="hms(card.duration)"></span>
-            </button>
+          <template x-for="card in results.cards" :key="card.key">
+            <div class="stat-card" :class="{ grouped: card.parts.length || card.legs.length }">
+              <button type="button" class="stat" :class="cardClass(card)" :aria-pressed="String(card.selected)"
+                      :title="cardTitle(card)" @click="toggleCard(card)">
+                <span class="stat-name"><template x-for="color in card.colors" :key="color"><i
+                      class="swatch" :style="{ background: color }"></i></template><span
+                      x-text="card.label"></span></span>
+                <b x-text="card.count"></b>
+                <span x-text="`${km(card.distance)} km`"></span>
+                <span x-text="`${metres(card.ascent)} m D+`"></span>
+                <span x-text="hms(card.duration)"></span>
+              </button>
+              <!-- A group's sports, each a filter of its own, or a triathlon's legs, only figures. -->
+              <div class="stat-parts" x-show="card.parts.length || card.legs.length">
+                <template x-for="part in card.parts" :key="part.key">
+                  <button type="button" class="stat" :class="cardClass(part)" :aria-pressed="String(part.selected)"
+                          :title="cardTitle(part)" @click="toggleCard(part)">
+                    <span class="stat-name"><i class="swatch" :style="{ background: part.colors[0] }"></i><span
+                          x-text="part.label"></span></span>
+                    <span><b x-text="part.count"></b> <span x-text="`· ${km(part.distance)} km`"></span></span>
+                  </button>
+                </template>
+                <template x-for="leg in card.legs" :key="leg.key">
+                  <div class="stat leg" :class="leg.state"
+                       :title="`${leg.label} en triathlon : ${km(leg.distance)} km, ${metres(leg.ascent)} m D+, ${hms(leg.duration)}`">
+                    <span class="stat-name"><i class="swatch" :style="{ background: leg.color }"></i><span
+                          x-text="leg.label"></span></span>
+                    <span x-text="`${km(leg.distance)} km · ${hms(leg.duration)}`"></span>
+                  </div>
+                </template>
+              </div>
+            </div>
           </template>
           <div class="stat muted" x-show="ready && !results.cards.length">
             Aucune séance ne correspond à ces filtres.
@@ -163,13 +184,14 @@
             </tr>
           </thead>
           <tbody>
-            <template x-for="s in results.sessions" :key="s.id">
-              <tr :data-place="s.place" @click="rowClick($event, s)"
-                  :class="{ 'has-route': s.lat != null, selected: route && route.id === s.id }"
-                  :title="s.lat != null ? 'Afficher le parcours sur la carte' : null">
-                <td x-text="s.show.date"></td>
+            <!-- A triathlon is followed by a row per leg, without what they share. -->
+            <template x-for="s in results.rows" :key="s.id">
+              <tr :data-place="s.sub ? null : s.place" @click="rowClick($event, s)"
+                  :class="{ 'has-route': s.lat != null, selected: route && route.id === s.id, 'sub-row': s.sub }"
+                  :title="s.lat == null ? null : s.sub ? 'Afficher le parcours de cette étape sur la carte' : 'Afficher le parcours sur la carte'">
+                <td x-text="s.sub ? '' : s.show.date"></td>
                 <td class="muted" x-text="s.time"></td>
-                <td><span class="sport" :style="{ '--sport': sportColor(s.sport) }" x-text="s.label"></span></td>
+                <td><span class="sport" :style="{ '--sport': sportColor(s.sport) }" x-text="s.show.sport"></span></td>
                 <td class="num" x-text="s.show.duration"></td>
                 <td class="num"><span x-text="s.show.distance"></span>
                   <span class="unit" x-show="s.distance">km</span></td>
@@ -177,12 +199,12 @@
                   <span class="unit" x-show="s.speed" x-text="s.show.speedUnit"></span></td>
                 <td class="num"><span x-text="s.show.ascent"></span>
                   <span class="unit" x-show="s.ascent">m</span></td>
-                <td class="num"><span x-text="s.show.calories"></span>
+                <td class="num"><span x-text="s.sub ? '' : s.show.calories"></span>
                   <span class="unit" x-show="s.calories">kcal</span></td>
-                <td x-text="s.show.city"></td>
-                <td class="muted" x-text="s.show.departement"></td>
+                <td x-text="s.sub ? '' : s.show.city"></td>
+                <td class="muted" x-text="s.sub ? '' : s.show.departement"></td>
                 <td>
-                  <template x-if="s.polar_url">
+                  <template x-if="s.polar_url && !s.sub">
                     <a class="polar-link" :href="s.polar_url" target="_blank" rel="noopener"
                        title="Ouvrir la séance dans Polar Flow"><img src="/static/img/polar.png" alt=""
                        width="16" height="16"><span class="visually-hidden">Ouvrir dans Polar Flow</span></a>

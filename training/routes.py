@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import math
 import sqlite3
+from itertools import combinations, pairwise
 from typing import Any
 
 from polar.accesslink import AccessLinkClient, AccessLinkError, _extract_sessions
@@ -78,6 +79,23 @@ def segments_of(payload: dict[str, Any]) -> Segments:
         if len(line) > 1:
             segments.append(line)
     return segments
+
+
+def leg_route(session: TrainingSession, segments: Segments, index: int) -> Segments:
+    """The part of a multisport session's track that is its leg `index`; [] without GPS.
+
+    A leg without GPS has no line, so there can be fewer lines than legs: they
+    are paired in order, whichever way brings their lengths closest.
+    """
+    distances = [leg["distance_m"] or 0 for leg in session.legs or []]
+    lengths = [sum(_distance_m(a, b) for a, b in pairwise(line)) for line in segments]
+    if len(lengths) > len(distances):
+        return []
+    owners = min(
+        combinations(range(len(distances)), len(lengths)),
+        key=lambda legs: sum(abs(distances[leg] - length) for leg, length in zip(legs, lengths)),
+    )
+    return [line for leg, line in zip(owners, segments) if leg == index]
 
 
 def _distance_m(a, b) -> float:
